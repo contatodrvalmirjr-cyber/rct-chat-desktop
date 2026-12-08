@@ -1,6 +1,6 @@
 const {
   app, BrowserWindow, WebContentsView, ipcMain, shell, Menu, Tray,
-  nativeImage, session, dialog, net,
+  nativeImage, session, dialog, net, Notification,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -264,6 +264,7 @@ function criarJanela() {
   vista = new WebContentsView({
     webPreferences: {
       session: prepararSessao(),
+      preload: path.join(__dirname, 'preload-chat.js'),
       contextIsolation: true,
       sandbox: true,
       // O Chromium congela aba escondida. Num chat isso mata o tempo real
@@ -447,6 +448,73 @@ function maior(a, b) {
 }
 
 /* -------------------------------------------------------------------------- */
+
+/* -------------------------------------------------------------------------- */
+/*  A ponte com o chat                                                         */
+/* -------------------------------------------------------------------------- */
+
+let naoLidas = 0;
+
+function aplicarEmblema() {
+  if (!janela || janela.isDestroyed()) return;
+  // O título carrega o número também: é o que aparece ao passar o mouse na
+  // barra de tarefas, e funciona em qualquer sistema.
+  janela.setTitle(naoLidas > 0 ? `(${naoLidas}) RCT Chat` : 'RCT Chat');
+  try {
+    app.setBadgeCount(naoLidas);
+  } catch {
+    // onde o sistema não tem bolinha no ícone, o título acima já diz
+  }
+  if (EH_WINDOWS) {
+    // A marca sobreposta no ícone da barra de tarefas. Sem número — desenhar
+    // dígito aqui exigiria uma tela de desenho; o ponto diz "tem coisa nova",
+    // e o número está no título e dentro do chat.
+    janela.setOverlayIcon(naoLidas > 0 ? icone().resize({ width: 16, height: 16 }) : null,
+      naoLidas > 0 ? `${naoLidas} não lidas` : '');
+  }
+  if (bandeja) bandeja.setToolTip(naoLidas > 0 ? `RCT Chat — ${naoLidas} não lidas` : 'RCT Chat');
+}
+
+ipcMain.on('chat:emblema', (_e, total) => {
+  naoLidas = Math.max(0, Number(total) || 0);
+  aplicarEmblema();
+});
+
+ipcMain.on('chat:avisar', (_e, aviso) => {
+  if (!Notification.isSupported()) return;
+  // Janela em foco não precisa de aviso do sistema: a mensagem já está na
+  // tela da pessoa.
+  if (janela && !janela.isDestroyed() && janela.isFocused() && janela.isVisible()) return;
+  const n = new Notification({
+    title: aviso.titulo,
+    body: aviso.corpo,
+    icon: icone(),
+    silent: Boolean(aviso.silencioso),
+  });
+  n.on('click', () => {
+    trazer();
+    if (aviso.alvo && vista && !vista.webContents.isDestroyed()) {
+      vista.webContents.send('chat:abrir', aviso.alvo);
+    }
+  });
+  n.show();
+});
+
+ipcMain.handle('chat:ler-preferencias', () => ({
+  abrirComOComputador: app.getLoginItemSettings().openAtLogin,
+  versao: app.getVersion(),
+  sistema: EH_MAC ? 'mac' : 'windows',
+}));
+
+ipcMain.handle('chat:gravar-preferencias', (_e, preferencias) => {
+  if (typeof preferencias?.abrirComOComputador === 'boolean') {
+    app.setLoginItemSettings({
+      openAtLogin: preferencias.abrirComOComputador,
+      args: ['--escondido'],
+    });
+  }
+  return { abrirComOComputador: app.getLoginItemSettings().openAtLogin };
+});
 
 ipcMain.on('tela:tentar-de-novo', () => {
   mostrarTela('abertura.html');
