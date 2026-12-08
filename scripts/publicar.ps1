@@ -30,5 +30,14 @@ try {
 }
 
 gh release edit $tag -R $repo --draft=false --latest
+
+# Confere que a release saiu MESMO do rascunho. Ja aconteceu de o GitHub
+# recusar ("Repository is empty") e o script seguir dizendo que publicou --
+# com a release em rascunho, que o programa instalado nao enxerga.
+$aindaRascunho = gh release view $tag -R $repo --json isDraft --jq '.isDraft'
+if ($aindaRascunho -eq 'true') {
+  throw "A release $tag continuou como RASCUNHO. Ninguem recebe esta versao. Publique a mao em: https://github.com/$repo/releases"
+}
+
 gh release view $tag -R $repo --json assets --jq '.assets[].name'
 Write-Host "Versao $versao publicada."
