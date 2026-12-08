@@ -1,0 +1,65 @@
+# Gera o instalador do Mac (.dmg) num Mac do GitHub, porque o .dmg só pode ser
+# montado no próprio macOS.
+#
+# Rodar em: aba Actions > "Instalador do Mac" > "Run workflow".
+# O .dmg sai nos "Artifacts" da execução e, se já existir uma release com a
+# mesma versão no repositório de instaladores, ele é anexado lá — que é de onde
+# o programa instalado descobre que há versão nova.
+name: Instalador do Mac
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/instalador-mac.yml
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Gerar o .dmg (Intel e Apple Silicon no mesmo arquivo)
+        run: npx electron-builder --mac --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      # Confere o que o `afterSign` fez. Se a assinatura ad-hoc não tiver
+      # colado, câmera e microfone falhariam em silêncio na mão do usuário —
+      # melhor quebrar aqui.
+      - name: Conferir a assinatura e as permissões
+        run: |
+          APP="dist/mac-universal/RCT Chat.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          lipo -archs "$APP/Contents/MacOS/RCT Chat"
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$APP/Contents/Info.plist"
+          ls -lh dist/*.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instalador-mac
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - name: Anexar na release, se ela já existir
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.TOKEN_INSTALADORES || github.token }}
+        run: |
+          VERSAO=$(node -p "require('./package.json').version")
+          REPO=contatodrvalmirjr-cyber/rct-chat-atualizacoes
+          if gh release view "v$VERSAO" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "v$VERSAO" dist/*.dmg -R "$REPO" --clobber
+            echo "DMG anexado na release v$VERSAO."
+          else
+            echo "Ainda nao existe a release v$VERSAO. O .dmg ficou nos Artifacts."
+          fi

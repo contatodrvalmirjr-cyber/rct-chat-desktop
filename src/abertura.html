@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>RCT Chat</title>
+<style>
+  /* O fundo é o mesmo marinho do tema escuro do chat. É este arquivo que
+     evita o lampejo branco ao abrir — que é o que mais denuncia uma janela
+     carregando página. */
+  html, body { height: 100%; margin: 0; background: #0a0f1d; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 22px; color: #e6ecf7; -webkit-user-select: none; user-select: none;
+    font-family: "Segoe UI", -apple-system, system-ui, sans-serif;
+  }
+  img { width: 76px; height: 76px; opacity: .95; }
+  .nome { font-size: 15px; letter-spacing: .08em; text-transform: uppercase; opacity: .55; }
+  .barra { width: 128px; height: 2px; border-radius: 2px; background: #1b2740; overflow: hidden; }
+  .barra i { display: block; width: 40%; height: 100%; border-radius: 2px; background: #4f7cf0; animation: anda 1.15s ease-in-out infinite; }
+  @keyframes anda { 0% { transform: translateX(-110%); } 100% { transform: translateX(360%); } }
+  @media (prefers-reduced-motion: reduce) { .barra i { animation: none; width: 100%; opacity: .5; } }
+</style>
+<img src="icone.png" alt="" />
+<div class="nome">RCT Chat</div>
+<div class="barra"><i></i></div>

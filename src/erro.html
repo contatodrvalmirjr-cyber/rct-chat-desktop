@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>RCT Chat</title>
+<style>
+  /* Substitui a página de erro do Chromium. Sem isto, cair a internet mostra
+     o dinossauro — e aí qualquer pessoa vê que por baixo é um navegador. */
+  html, body { height: 100%; margin: 0; background: #0a0f1d; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; color: #e6ecf7; -webkit-user-select: none; user-select: none;
+    font-family: "Segoe UI", -apple-system, system-ui, sans-serif; text-align: center; padding: 24px;
+  }
+  img { width: 60px; height: 60px; opacity: .5; }
+  h1 { font-size: 17px; font-weight: 600; margin: 4px 0 0; }
+  p { font-size: 14px; line-height: 1.5; opacity: .62; margin: 0; max-width: 340px; }
+  button {
+    margin-top: 10px; padding: 9px 20px; font-size: 14px; font-family: inherit;
+    color: #fff; background: #3f6ae0; border: 0; border-radius: 8px; cursor: pointer;
+  }
+  button:hover { background: #4f7cf0; }
+  .aviso { font-size: 12px; opacity: .4; margin-top: 2px; }
+</style>
+<img src="icone.png" alt="" />
+<h1>Sem conexão</h1>
+<p>O RCT Chat não está conseguindo falar com o servidor. Assim que a internet voltar, ele entra sozinho.</p>
+<button onclick="rct.tentarDeNovo()">Tentar agora</button>
+<div class="aviso" id="contagem"></div>
+<script>
+  let faltam = 15;
+  const alvo = document.getElementById('contagem');
+  setInterval(() => {
+    faltam = faltam > 1 ? faltam - 1 : 15;
+    alvo.textContent = `Nova tentativa em ${faltam}s`;
+  }, 1000);
+</script>

@@ -1,0 +1,79 @@
+{
+  "name": "rct-chat-desktop",
+  "productName": "RCT Chat",
+  "version": "1.0.0",
+  "description": "O RCT Chat numa janela própria, no Windows e no Mac",
+  "main": "src/main.js",
+  "private": true,
+  "author": "RCT Advogados",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "publicar": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publicar.ps1"
+  },
+  "devDependencies": {
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "build": {
+    "appId": "br.com.rct.chat",
+    "productName": "RCT Chat",
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!src/**/*.map"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "contatodrvalmirjr-cyber",
+        "repo": "rct-chat-atualizacoes",
+        "releaseType": "release"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "shortcutName": "RCT Chat",
+      "artifactName": "RCT-Chat-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.business",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "O RCT Chat usa o microfone nas chamadas de voz e nos recados gravados.",
+        "NSCameraUsageDescription": "O RCT Chat usa a câmera nas chamadas em vídeo.",
+        "NSLocalNetworkUsageDescription": "O RCT Chat usa a rede local para conectar as chamadas de voz e vídeo."
+      }
+    },
+    "dmg": {
+      "artifactName": "RCT-Chat-${version}-Mac.${ext}",
+      "title": "RCT Chat"
+    },
+    "afterSign": "scripts/reassinar.js"
+  }
+}
