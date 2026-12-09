@@ -1,4 +1,5 @@
-# Pega o .dmg compilado no Mac do GitHub e anexa na release desta versao.
+# Pega os arquivos do Mac compilados no Mac do GitHub e anexa na release desta
+# versao: o .dmg (instalar), o .zip e o latest-mac.yml (atualizar sozinho).
 #
 # POR QUE ISTO EXISTE SEPARADO.
 # O fluxo do Mac tenta anexar sozinho no fim, e leva 403: o token automatico
@@ -65,22 +66,43 @@ $pasta = Join-Path $env:TEMP "rct-dmg-$versao"
 if (Test-Path $pasta) { Remove-Item $pasta -Recurse -Force }
 New-Item -ItemType Directory $pasta | Out-Null
 
-Write-Host 'Baixando o .dmg...'
+Write-Host 'Baixando os arquivos do Mac...'
 gh run download $id -R $repoCodigo -n instalador-mac -D $pasta
-if ($LASTEXITCODE -ne 0) { throw 'Nao consegui baixar o .dmg dos artefatos.' }
+if ($LASTEXITCODE -ne 0) { throw 'Nao consegui baixar os arquivos do Mac dos artefatos.' }
 
 $dmg = Get-ChildItem $pasta -Filter *.dmg | Select-Object -First 1
-if (-not $dmg) { throw "Nenhum .dmg veio no artefato." }
-# Confere que o arquivo e MESMO desta versao: anexar o .dmg da versao
-# anterior na release nova deixaria o Mac baixando um programa velho
-# acreditando que atualizou.
-if ($dmg.Name -notlike "*$versao*") {
-  throw "O artefato e '$($dmg.Name)', que nao bate com a versao $versao. Nada foi anexado."
+$zip = Get-ChildItem $pasta -Filter *.zip | Select-Object -First 1
+$anuncio = Get-ChildItem $pasta -Filter 'latest-mac.yml' | Select-Object -First 1
+if (-not $dmg) { throw 'Nenhum .dmg veio no artefato.' }
+# O .zip e o latest-mac.yml sao o que faz o Mac se atualizar sozinho. Sem eles
+# o programa instalado consulta, toma 404, e fica parado para sempre na versao
+# em que foi instalado -- que foi exatamente o que aconteceu ate a 1.2.3.
+if (-not $zip) { throw 'Nenhum .zip veio no artefato. Sem ele o Mac nao se atualiza.' }
+if (-not $anuncio) { throw 'O latest-mac.yml nao veio no artefato. Sem ele o Mac nao se atualiza.' }
+
+# Confere que os arquivos sao MESMO desta versao: anexar os da anterior na
+# release nova deixaria o Mac baixando um programa velho acreditando que
+# atualizou.
+foreach ($arquivo in @($dmg, $zip)) {
+  if ($arquivo.Name -notlike "*$versao*") {
+    throw "O artefato e '$($arquivo.Name)', que nao bate com a versao $versao. Nada foi anexado."
+  }
 }
 
-Write-Host "Anexando $($dmg.Name) na release $tag..."
-gh release upload $tag $dmg.FullName -R $repoInstaladores --clobber
-if ($LASTEXITCODE -ne 0) { throw 'O envio do .dmg falhou.' }
+# O anuncio e o arquivo que o programa instalado LE. Se a versao dentro dele
+# estiver errada, ou ninguem atualiza, ou todos atualizam para o lugar errado.
+$linha = Get-Content $anuncio.FullName | Where-Object { $_ -match '^version:' } | Select-Object -First 1
+$versaoAnunciada = ($linha -replace '^version:\s*', '').Trim()
+if ($versaoAnunciada -ne $versao) {
+  throw "O latest-mac.yml anuncia '$versaoAnunciada', e esta versao e $versao. Nada foi anexado."
+}
+if (-not (Select-String -Path $anuncio.FullName -Pattern ([regex]::Escape($zip.Name)) -Quiet)) {
+  throw "O latest-mac.yml nao aponta para $($zip.Name). Nada foi anexado."
+}
+
+Write-Host "Anexando na release ${tag}: $($dmg.Name), $($zip.Name), latest-mac.yml..."
+gh release upload $tag $dmg.FullName $zip.FullName $anuncio.FullName -R $repoInstaladores --clobber
+if ($LASTEXITCODE -ne 0) { throw 'O envio dos arquivos do Mac falhou.' }
 
 Remove-Item $pasta -Recurse -Force
 
@@ -88,8 +110,10 @@ $anexados = gh release view $tag -R $repoInstaladores --json assets --jq '.asset
 Write-Host ''
 Write-Host "Release ${tag}:"
 $anexados | ForEach-Object { Write-Host "  $_" }
-if ($anexados -notcontains $dmg.Name) {
-  throw "O .dmg nao aparece na release. Anexe a mao em https://github.com/$repoInstaladores/releases"
+foreach ($nome in @($dmg.Name, $zip.Name, 'latest-mac.yml')) {
+  if ($anexados -notcontains $nome) {
+    throw "$nome nao aparece na release. Anexe a mao em https://github.com/$repoInstaladores/releases"
+  }
 }
 Write-Host ''
-Write-Host "Mac pronto na versao $versao."
+Write-Host "Mac pronto na versao ${versao}: instalador, pacote de atualizacao e anuncio."

@@ -93,10 +93,89 @@ jobs:
 
           hdiutil detach "$PONTO"
 
+      - name: Gerar o anuncio da versao para o Mac (latest-mac.yml)
+        run: |
+          set -e
+          node scripts/anuncio-mac.js "$(ls dist/*.zip)" \
+            "$(node -p "require('./package.json').version")"
+
+      # A PROVA de que atualizar sozinho no Mac funciona.
+      #
+      # O caminho normal (Squirrel.Mac) exige certificado da Apple, que e pago:
+      # ele confere se o pacote novo tem a MESMA assinatura do que esta rodando,
+      # e assinatura ad-hoc e amarrada ao hash daquele binario, entao a versao
+      # nova nunca satisfaz o requisito da velha. Por isso a troca e feita por
+      # src/trocar-mac.sh -- e e ELE que roda aqui, nao uma copia parecida
+      # escrita dentro do teste. Se o script quebrar, a compilacao quebra.
+      - name: Provar que a troca de versao funciona
+        run: |
+          set -e
+          ZIP=$(ls dist/*.zip)
+          VERSAO=$(node -p "require('./package.json').version")
+
+          # O "instalado": a versao compilada, posta onde /Applications estaria.
+          FINGIDO=$(mktemp -d)/Applications
+          mkdir -p "$FINGIDO"
+          /usr/bin/ditto "dist/mac-universal/RCT Chat.app" "$FINGIDO/RCT Chat.app"
+
+          # Finge ser uma versao antiga, senao a troca seria indistinguivel de
+          # nao ter trocado nada -- as duas pontas sao do mesmo commit.
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.0.1" \
+            "$FINGIDO/RCT Chat.app/Contents/Info.plist"
+          # E finge ter vindo da internet, que e o estado real de um download.
+          xattr -w com.apple.quarantine "0081;00000000;Safari;00000000-0000-0000-0000-000000000000" \
+            "$FINGIDO/RCT Chat.app"
+
+          # O "baixado": o pacote de dentro do .zip, aberto com ditto, igual o
+          # programa faz.
+          NOVOS=$(mktemp -d)
+          /usr/bin/ditto -x -k "$ZIP" "$NOVOS"
+          test -d "$NOVOS/RCT Chat.app"
+
+          echo "--- antes da troca ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+            "$FINGIDO/RCT Chat.app/Contents/Info.plist"
+
+          # Roda o script de verdade. PAI e um processo que morre em 1 segundo,
+          # para exercitar tambem a espera pelo programa sair.
+          sleep 1 & PAI=$!
+          NOVO="$NOVOS/RCT Chat.app" DESTINO="$FINGIDO/RCT Chat.app" PAI=$PAI \
+            REGISTRO=/dev/stdout ABRIR=nao sh src/trocar-mac.sh
+
+          echo "--- depois da troca ---"
+          test -d "$FINGIDO/RCT Chat.app"
+          # Nenhum rastro: o antigo so sai quando a copia deu certo.
+          test ! -e "$FINGIDO/RCT Chat.app.antigo"
+          DEPOIS=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+            "$FINGIDO/RCT Chat.app/Contents/Info.plist")
+          echo "versao agora: $DEPOIS"
+          test "$DEPOIS" = "$VERSAO"
+
+          echo "--- a assinatura sobreviveu a troca? ---"
+          codesign --verify --deep --strict --verbose=2 "$FINGIDO/RCT Chat.app"
+
+          echo "--- continua universal? ---"
+          lipo -archs "$FINGIDO/RCT Chat.app/Contents/MacOS/RCT Chat"
+
+          echo "--- a marca de quarentena saiu? ---"
+          if xattr -p com.apple.quarantine "$FINGIDO/RCT Chat.app" 2>/dev/null; then
+            echo "ERRO: a quarentena ficou, o programa nao abriria"
+            exit 1
+          fi
+          echo "saiu"
+
+          echo "--- o executavel esta la? ---"
+          test -x "$FINGIDO/RCT Chat.app/Contents/MacOS/RCT Chat"
+
+          echo "TROCA PROVADA: 0.0.1 -> $VERSAO, assinatura intacta, sem quarentena"
+
       - uses: actions/upload-artifact@v4
         with:
           name: instalador-mac
-          path: dist/*.dmg
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/latest-mac.yml
           if-no-files-found: error
 
       # O token automatico do Actions so vale DENTRO deste repositorio, e a
@@ -115,8 +194,8 @@ jobs:
             echo "Ainda nao existe a release v$VERSAO. Rode o publicar.ps1 e depois o anexar-mac.ps1."
             exit 0
           fi
-          if gh release upload "v$VERSAO" dist/*.dmg -R "$REPO" --clobber; then
-            echo "DMG anexado na release v$VERSAO."
+          if gh release upload "v$VERSAO" dist/*.dmg dist/*.zip dist/latest-mac.yml -R "$REPO" --clobber; then
+            echo "DMG, .zip e latest-mac.yml anexados na release v$VERSAO."
           else
-            echo "::warning::Sem permissao para escrever em $REPO (esperado). O .dmg esta nos Artifacts desta execucao; rode scripts/anexar-mac.ps1 no Windows para anexa-lo na release."
+            echo "::warning::Sem permissao para escrever em $REPO (esperado). Os arquivos do Mac estao nos Artifacts desta execucao; rode scripts/anexar-mac.ps1 no Windows para anexa-lo na release."
           fi

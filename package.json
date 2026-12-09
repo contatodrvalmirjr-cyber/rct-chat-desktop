@@ -57,6 +57,12 @@
           "arch": [
             "universal"
           ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
         }
       ],
       "icon": "build/icon.png",
@@ -68,7 +74,8 @@
         "NSMicrophoneUsageDescription": "O RCT Chat usa o microfone nas chamadas de voz e nos recados gravados.",
         "NSCameraUsageDescription": "O RCT Chat usa a câmera nas chamadas em vídeo.",
         "NSLocalNetworkUsageDescription": "O RCT Chat usa a rede local para conectar as chamadas de voz e vídeo."
-      }
+      },
+      "artifactName": "RCT-Chat-${version}-Mac.${ext}"
     },
     "dmg": {
       "artifactName": "RCT-Chat-${version}-Mac.${ext}",

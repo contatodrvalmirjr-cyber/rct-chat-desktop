@@ -6,6 +6,11 @@ const {
 const path = require('path');
 const fs = require('fs');
 const { autoUpdater } = require('electron-updater');
+const crypto = require('crypto');
+const { spawn, execFile } = require('child_process');
+// Vem com o electron-updater. Lê o latest-mac.yml, que é o anúncio da
+// versão publicada para o Mac.
+const yaml = require('js-yaml');
 
 const ENDERECO = 'https://rct-chat.lovable.app/app';
 const ORIGEM = new URL(ENDERECO).origin;
@@ -879,6 +884,25 @@ function reiniciarParaAtualizar(sozinho) {
   salvarEstado(escondida ? { voltarEscondida: true } : undefined);
   // Sozinho o instalador roda calado; a pedido ele aparece, porque quem
   // clicou em "reiniciar" precisa ver que alguma coisa começou.
+  if (EH_MAC) {
+    // No Mac quem troca é o script, e ele só começa quando este processo
+    // morre. Soltar e sair.
+    if (!trocaDoMac) { saindo = false; return; }
+    const script = prepararScriptDaTroca();
+    spawn('/bin/sh', [script], {
+      detached: true,
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        NOVO: trocaDoMac.novo,
+        DESTINO: trocaDoMac.destino,
+        PAI: String(process.pid),
+        REGISTRO: path.join(app.getPath('userData'), 'registro-troca.log'),
+      },
+    }).unref();
+    setImmediate(() => app.quit());
+    return;
+  }
   setImmediate(() => autoUpdater.quitAndInstall(Boolean(sozinho), true));
 }
 
@@ -953,37 +977,175 @@ ipcMain.on('chat:ocupado', (_e, ocupado) => {
   emChamada = Boolean(ocupado);
 });
 
+/* -------------------------------------------------------------------------- */
+/*  TROCAR DE VERSÃO SOZINHO NO MAC, SEM CERTIFICADO DA APPLE                  */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * O electron-updater não serve no macOS para o nosso caso. Lá ele entrega o
+ * trabalho ao Squirrel.Mac, que antes de trocar confere se o pacote novo tem a
+ * MESMA assinatura do que está rodando. A nossa é ad-hoc, sem certificado da
+ * Apple, e o requisito que uma assinatura ad-hoc gera é amarrado ao hash
+ * daquele binário específico — então a versão nova nunca satisfaz o requisito
+ * da velha, e a troca é recusada. Certificado de desenvolvedor da Apple é
+ * serviço pago, e a decisão foi não ter custo.
+ *
+ * Então a troca é feita aqui. E é mais simples do que no Windows, porque no
+ * macOS um programa é uma PASTA: trocar de versão é trocar a pasta de lugar.
+ * O que não dá é trocar a pasta de onde o próprio programa está rodando — por
+ * isso quem troca é um script que espera este processo morrer, troca, e reabre.
+ *
+ * O que garante que o pacote é nosso: o endereço é HTTPS do nosso repositório,
+ * e o conteúdo é conferido contra o sha512 publicado no latest-mac.yml ANTES
+ * de qualquer coisa ser movida. O que não bate é apagado e a troca não começa.
+ */
+
+const ENDERECO_BAIXAR = `https://github.com/${REPO_INSTALADORES}/releases/latest/download`;
+
+// Onde está instalado o programa que está rodando. O executável fica em
+// <pacote>.app/Contents/MacOS/<nome>, então o pacote são três níveis acima.
+function pacoteDoMac() {
+  const exe = app.getPath('exe');
+  const corte = exe.indexOf('/Contents/MacOS/');
+  return corte === -1 ? null : exe.slice(0, corte);
+}
+
+function pastaDaTroca() {
+  return path.join(app.getPath('userData'), 'atualizacao');
+}
+
+function rodar(programa, argumentos) {
+  return new Promise((ok, falhou) => {
+    execFile(programa, argumentos, { maxBuffer: 1 << 22 }, (erro, saida) => {
+      if (erro) falhou(erro);
+      else ok(String(saida || '').trim());
+    });
+  });
+}
+
+/**
+ * Baixa conferindo enquanto escreve, em pedaços — 220 MB não cabem com folga
+ * na memória, e um arquivo pela metade nunca pode virar o arquivo bom: ele é
+ * escrito como ".part" e só ganha o nome final depois de bater o sha512.
+ */
+async function baixarConferindo(endereco, destino, sha512Esperado, tamanhoEsperado) {
+  const parcial = `${destino}.part`;
+  fs.mkdirSync(path.dirname(destino), { recursive: true });
+  if (fs.existsSync(parcial)) fs.unlinkSync(parcial);
+
+  const resposta = await net.fetch(endereco);
+  if (!resposta.ok) throw new Error(`o download devolveu ${resposta.status}`);
+
+  const hash = crypto.createHash('sha512');
+  const fluxo = fs.createWriteStream(parcial);
+  const leitor = resposta.body.getReader();
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await leitor.read();
+      if (done) break;
+      hash.update(value);
+      bytes += value.length;
+      if (!fluxo.write(value)) await new Promise((ok) => fluxo.once('drain', ok));
+    }
+  } finally {
+    await new Promise((ok) => fluxo.end(ok));
+  }
+
+  // O sha512 do latest-mac.yml é base64, não hexadecimal: é como o
+  // electron-builder grava. Comparar como hexadecimal nunca bate.
+  const obtido = hash.digest('base64');
+  if (tamanhoEsperado && bytes !== Number(tamanhoEsperado)) {
+    fs.unlinkSync(parcial);
+    throw new Error(`tamanho errado: ${bytes} em vez de ${tamanhoEsperado}`);
+  }
+  if (obtido !== sha512Esperado) {
+    fs.unlinkSync(parcial);
+    throw new Error('o sha512 não bate com o publicado');
+  }
+  fs.renameSync(parcial, destino);
+  return destino;
+}
+
+let trocaDoMac = null;
+
+/**
+ * Baixa e deixa o pacote novo pronto ao lado, sem tocar no que está instalado.
+ * Devolve a versão nova, ou null se já estamos na mais recente.
+ */
+async function prepararTrocaNoMac() {
+  const destino = pacoteDoMac();
+  if (!destino) throw new Error('não achei o pacote instalado');
+
+  const resposta = await net.fetch(`${ENDERECO_BAIXAR}/latest-mac.yml`);
+  if (!resposta.ok) throw new Error(`latest-mac.yml devolveu ${resposta.status}`);
+  const anuncio = yaml.load(await resposta.text()) || {};
+  const nova = String(anuncio.version || '');
+  if (!nova || !maior(nova, app.getVersion())) return null;
+
+  const arquivo = (anuncio.files || []).find((f) => String(f.url || '').endsWith('.zip'));
+  if (!arquivo) throw new Error('o latest-mac.yml não anuncia nenhum .zip');
+
+  // Conferir a permissão ANTES de baixar: pacote instalado onde não se pode
+  // escrever existe (/Applications com dono diferente), e descobrir isso
+  // depois de 220 MB baixados seria desperdício.
+  try {
+    fs.accessSync(path.dirname(destino), fs.constants.W_OK);
+  } catch {
+    throw new Error(`sem permissão de escrita em ${path.dirname(destino)}`);
+  }
+
+  const pasta = pastaDaTroca();
+  fs.rmSync(pasta, { recursive: true, force: true });
+  const zip = path.join(pasta, path.basename(arquivo.url));
+  await baixarConferindo(`${ENDERECO_BAIXAR}/${arquivo.url}`, zip, arquivo.sha512, arquivo.size);
+
+  const aberto = path.join(pasta, 'aberto');
+  fs.mkdirSync(aberto, { recursive: true });
+  // ditto vem no macOS e preserva assinatura, links e permissões do pacote.
+  // unzip não preserva, e um pacote desmontado assim não abre.
+  await rodar('/usr/bin/ditto', ['-x', '-k', zip, aberto]);
+  fs.unlinkSync(zip);
+
+  const nome = fs.readdirSync(aberto).find((n) => n.endsWith('.app'));
+  if (!nome) throw new Error('o .zip não trouxe nenhum .app');
+  const novo = path.join(aberto, nome);
+
+  // O pacote diz de que versão ele é. Se discordar do anúncio, alguma coisa
+  // está trocada na publicação e é melhor não mexer no que funciona.
+  const dentro = await rodar('/usr/libexec/PlistBuddy', [
+    '-c', 'Print :CFBundleShortVersionString',
+    path.join(novo, 'Contents', 'Info.plist'),
+  ]);
+  if (dentro !== nova) throw new Error(`o pacote diz ${dentro}, o anúncio dizia ${nova}`);
+
+  trocaDoMac = { versao: nova, novo, destino };
+  registrar('atualização (Mac): baixada e conferida', nova);
+  return nova;
+}
+
+/**
+ * Põe o script da troca onde ele sobreviva à troca.
+ *
+ * O script mora dentro do pacote — que é exatamente a pasta que vai ser
+ * substituída. Rodando de lá, ele seria arrancado do disco no meio do próprio
+ * trabalho. Então sai primeiro para a pasta de dados, que a troca não toca.
+ */
+function prepararScriptDaTroca() {
+  const copia = path.join(pastaDaTroca(), 'trocar.sh');
+  fs.copyFileSync(path.join(__dirname, 'trocar-mac.sh'), copia);
+  fs.chmodSync(copia, 0o755);
+  return copia;
+}
 function iniciarAtualizacao() {
   if (!app.isPackaged) return;
 
   if (EH_MAC) {
-    // Sem assinatura da Apple o programa não se troca sozinho. Então ele
-    // confere a última versão publicada e avisa.
     const conferir = async () => {
+      if (trocaDoMac) return;
       try {
-        const resposta = await net.fetch(
-          `https://api.github.com/repos/${REPO_INSTALADORES}/releases/latest`,
-          { headers: { Accept: 'application/vnd.github+json' } },
-        );
-        if (!resposta.ok) return;
-        const info = await resposta.json();
-        const nova = String(info.tag_name || '').replace(/^v/, '');
-        if (!nova || !maior(nova, app.getVersion())) return;
-        const dmg = (info.assets || []).find((a) => a.name.endsWith('.dmg'));
-        if (!dmg) return;
-        const opcoes = {
-          type: 'info',
-          title: 'RCT Chat',
-          message: `A versão ${nova} está disponível.`,
-          detail: 'Baixe e abra o arquivo para atualizar. As conversas não são afetadas.',
-          buttons: ['Baixar agora', 'Depois'],
-          defaultId: 0,
-          cancelId: 1,
-        };
-        const escolha = janela && !janela.isDestroyed()
-          ? await dialog.showMessageBox(janela, opcoes)
-          : await dialog.showMessageBox(opcoes);
-        if (escolha.response === 0) shell.openExternal(dmg.browser_download_url);
+        const nova = await prepararTrocaNoMac();
+        if (nova) anunciarAtualizacao(nova);
       } catch (erro) {
         registrar('atualização (Mac): falhou', (erro && erro.message) || String(erro));
       }
