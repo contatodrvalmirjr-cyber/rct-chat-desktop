@@ -178,7 +178,23 @@ function menuDoBotaoDireito(wc) {
 function prepararTeclas(wc) {
   wc.on('before-input-event', (evento, entrada) => {
     if (entrada.type !== 'keyDown') return;
-    const comando = EH_MAC ? entrada.meta : entrada.control;
+
+    /*
+     * AltGr NÃO É Ctrl.
+     *
+     * No Windows, a tecla AltGr chega aqui como `control: true` E `alt: true`
+     * ao mesmo tempo — é assim que o sistema a representa, e não há como
+     * distingui-la de um Ctrl+Alt de verdade. Sem a conferência do `alt`,
+     * tudo o que se digita com AltGr e calha de cair nesta lista era ENGOLIDO
+     * antes de chegar ao campo: no teclado ABNT2, AltGr+Q é `/`, AltGr+W é
+     * `?`, AltGr+E é `€`. Quem tem uma dessas numa senha digitava nove
+     * caracteres, via nove bolinhas e recebia "senha incorreta" para sempre,
+     * sem nenhuma pista do que estava acontecendo.
+     *
+     * Atalho de verdade não usa AltGr. Então: Ctrl sozinho é comando, Ctrl
+     * com Alt é alguém escrevendo.
+     */
+    const comando = EH_MAC ? entrada.meta : entrada.control && !entrada.alt;
     const tecla = (entrada.key || '').toLowerCase();
 
     // F5 e Ctrl+R recarregam como num navegador. Aqui não existem.
