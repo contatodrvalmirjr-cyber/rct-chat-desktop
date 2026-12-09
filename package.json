@@ -1,7 +1,7 @@
 {
   "name": "rct-chat-desktop",
   "productName": "RCT Chat",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "O RCT Chat numa janela própria, no Windows e no Mac",
   "main": "src/main.js",
   "private": true,
@@ -48,7 +48,7 @@
       "oneClick": true,
       "perMachine": false,
       "shortcutName": "RCT Chat",
-      "artifactName": "RCT-Chat-Setup-${version}.${ext}"
+      "artifactName": "RCT-Chat-Windows.${ext}"
     },
     "mac": {
       "target": [
@@ -71,7 +71,7 @@
       }
     },
     "dmg": {
-      "artifactName": "RCT-Chat-${version}-Mac.${ext}",
+      "artifactName": "RCT-Chat-Mac.${ext}",
       "title": "RCT Chat",
       "window": {
         "width": 560,
