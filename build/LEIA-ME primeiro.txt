@@ -1,0 +1,48 @@
+RCT CHAT — COMO ABRIR NA PRIMEIRA VEZ
+=====================================
+
+Arraste o RCT Chat para a pasta Aplicativos, como de costume.
+
+Na PRIMEIRA vez que você abrir, o macOS vai recusar, com uma mensagem assim:
+
+    "A Apple não conseguiu verificar se o RCT Chat está livre de malware."
+    ou
+    "O RCT Chat não pode ser aberto porque é de um desenvolvedor não
+     identificado."
+
+Isso NÃO quer dizer que há algo errado com o programa. Quer dizer que ele não
+foi registrado na Apple — o registro é um serviço pago, e o RCT Chat é feito
+dentro do escritório.
+
+Para abrir mesmo assim, uma vez só:
+
+  1. Tente abrir o RCT Chat normalmente. Vai aparecer a mensagem acima.
+     Clique em OK (ou em Concluído).
+
+  2. Abra os Ajustes do Sistema (o ícone de engrenagem).
+
+  3. Vá em "Privacidade e Segurança" e role até o fim.
+
+  4. Vai estar escrito que o RCT Chat foi bloqueado. Clique em
+     "Abrir Assim Mesmo".
+
+  5. Confirme com a sua senha do Mac ou com o Touch ID.
+
+Pronto. Da próxima vez ele abre direto, como qualquer outro programa — este
+passo é só na primeira.
+
+Em versões mais antigas do macOS, em vez dos passos 2 a 5 basta clicar no
+RCT Chat com o botão direito (ou Control + clique) e escolher "Abrir".
+
+CÂMERA E MICROFONE
+------------------
+Na primeira chamada o macOS vai perguntar se o RCT Chat pode usar o microfone
+e a câmera. Responda que sim — sem isso a chamada entra muda e sem imagem.
+
+Se tiver respondido "não" sem querer, o conserto fica em Ajustes do Sistema >
+Privacidade e Segurança > Microfone (e Câmera), ligando o RCT Chat na lista.
+
+QUALQUER COISA
+--------------
+Fale com o escritório. O programa é o mesmo chat de sempre, só que numa janela
+própria: as conversas, os arquivos e as chamadas são exatamente os mesmos.

@@ -80,6 +80,14 @@ jobs:
           echo "--- o codigo empacotado ---"
           npx asar list "$APP/Contents/Resources/app.asar" | grep -E "^/src|^\\\\src" || true
 
+          echo "--- o que vem junto no .dmg ---"
+          ls -1 "$PONTO"
+          # Sem Developer ID o Gatekeeper recusa, e sem estas instrucoes a
+          # pessoa trava na primeira abertura. Se o arquivo sumir do .dmg,
+          # e melhor a compilacao quebrar do que alguem receber um
+          # instalador que nao abre e nao explica.
+          test -f "$PONTO/LEIA-ME primeiro.txt"
+
           echo "--- versao do Electron embutido ---"
           /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Frameworks/Electron Framework.framework/Resources/Info.plist" || true
 
