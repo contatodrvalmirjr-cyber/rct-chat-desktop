@@ -12,6 +12,8 @@ on:
   push:
     paths:
       - .github/workflows/instalador-mac.yml
+      # Subir a versao ja manda o Mac compilar, em paralelo com o Windows.
+      - package.json
 
 jobs:
   mac:
@@ -50,16 +52,24 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
-      - name: Anexar na release, se ela já existir
+      # O token automatico do Actions so vale DENTRO deste repositorio, e a
+      # release mora no de instaladores: daqui a anexacao leva 403. Em vez de
+      # guardar um token de acesso pessoal como segredo -- mais uma credencial
+      # de vida longa para vazar e para girar -- quem anexa e o
+      # scripts/anexar-mac.ps1, com a credencial que ja publica o Windows.
+      - name: Anexar na release, se o token alcancar
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.TOKEN_INSTALADORES || github.token }}
         run: |
           VERSAO=$(node -p "require('./package.json').version")
           REPO=contatodrvalmirjr-cyber/rct-chat-atualizacoes
-          if gh release view "v$VERSAO" -R "$REPO" >/dev/null 2>&1; then
-            gh release upload "v$VERSAO" dist/*.dmg -R "$REPO" --clobber
+          if ! gh release view "v$VERSAO" -R "$REPO" >/dev/null 2>&1; then
+            echo "Ainda nao existe a release v$VERSAO. Rode o publicar.ps1 e depois o anexar-mac.ps1."
+            exit 0
+          fi
+          if gh release upload "v$VERSAO" dist/*.dmg -R "$REPO" --clobber; then
             echo "DMG anexado na release v$VERSAO."
           else
-            echo "Ainda nao existe a release v$VERSAO. O .dmg ficou nos Artifacts."
+            echo "::warning::Sem permissao para escrever em $REPO (esperado). O .dmg esta nos Artifacts desta execucao; rode scripts/anexar-mac.ps1 no Windows para anexa-lo na release."
           fi
