@@ -69,6 +69,16 @@ contextBridge.exposeInMainWorld('rct', {
   lerPreferencias: () => ipcRenderer.invoke('chat:ler-preferencias'),
   gravarPreferencias: (p) => ipcRenderer.invoke('chat:gravar-preferencias', p),
 
+  /**
+   * O chat avisando que tem chamada em andamento.
+   *
+   * É isto que impede a troca automática de versão de arrancar alguém de
+   * uma reunião. O programa até consegue adivinhar pelo som que a página
+   * emite, mas numa chamada em que ninguém fala no momento não sai som
+   * nenhum — e a adivinhação erraria justo na hora mais cara.
+   */
+  ocupado: (sim) => ipcRenderer.send('chat:ocupado', Boolean(sim)),
+
   /** Fecha, instala a versão baixada e volta. Só vale se houver uma pronta. */
   reiniciarParaAtualizar: () => ipcRenderer.invoke('chat:reiniciar-para-atualizar'),
 });

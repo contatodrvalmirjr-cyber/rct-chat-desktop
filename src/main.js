@@ -133,13 +133,14 @@ function lerEstado() {
   }
 }
 
-function salvarEstado() {
+function salvarEstado(extra) {
   if (!janela || janela.isDestroyed()) return;
   try {
     fs.writeFileSync(caminhoEstado(), JSON.stringify({
       maximizada: janela.isMaximized(),
       limites: janela.isMaximized() ? lerEstado().limites : janela.getBounds(),
       zoom: vista && !vista.webContents.isDestroyed() ? vista.webContents.getZoomLevel() : 0,
+      ...extra,
     }));
   } catch {
     // não é grave: só perde o tamanho da janela
@@ -512,6 +513,29 @@ function tentarDeNovoMaisTarde() {
 function criarJanela() {
   const estado = lerEstado();
   const limites = limitesNaTela(estado.limites);
+
+  /*
+   * Quem estava escondido volta escondido.
+   *
+   * A troca automática só acontece com a pessoa longe do computador, muitas
+   * vezes com a janela já na bandeja. O instalador reabre o programa sem os
+   * argumentos originais, então sem esta lembrança a janela apareceria
+   * sozinha no meio da tela de alguém que nem está lá — e a pessoa voltaria
+   * do almoço com uma janela aberta que ela não abriu.
+   *
+   * A marca é apagada AGORA, na leitura, e não no próximo salvamento: se o
+   * programa fechasse antes de salvar, ela ficaria presa e o chat começaria
+   * escondido para sempre.
+   */
+  const escondida = COMECAR_ESCONDIDO || estado.voltarEscondida === true;
+  if (estado.voltarEscondida) {
+    delete estado.voltarEscondida;
+    try {
+      fs.writeFileSync(caminhoEstado(), JSON.stringify(estado));
+    } catch {
+      // se não der para apagar a marca, o pior caso é abrir escondido de novo
+    }
+  }
   janela = new BrowserWindow({
     ...(limites || { width: 1280, height: 820 }),
     minWidth: 900,
@@ -534,8 +558,8 @@ function criarJanela() {
   telaAtual = 'abertura.html';
   janela.webContents.loadFile(path.join(__dirname, 'abertura.html'));
   janela.once('ready-to-show', () => {
-    if (COMECAR_ESCONDIDO) {
-      registrar('janela: iniciada junto com o computador, fica na bandeja');
+    if (escondida) {
+      registrar('janela: começa na bandeja', COMECAR_ESCONDIDO ? '(junto com o computador)' : '(voltou de uma troca de versão)');
       return;
     }
     janela.show();
@@ -592,6 +616,10 @@ function criarJanela() {
 
   wc.on('did-finish-load', () => {
     registrar('chat: carregado');
+    // Página nova não está em chamada nenhuma. Sem este zero, um chat que
+    // recarregasse no meio de uma chamada deixaria a marca presa em
+    // "ocupado" e a atualização nunca acharia brecha.
+    emChamada = false;
     mostrarChat();
   });
 
@@ -605,6 +633,7 @@ function criarJanela() {
 
   wc.on('render-process-gone', (_e, detalhes) => {
     registrar('chat: o processo caiu', (detalhes && detalhes.reason) || '');
+    emChamada = false;
     mostrarTela('abertura.html');
     carregarChat();
   });
@@ -677,7 +706,7 @@ function montarBandeja() {
     itens.push({ type: 'separator' });
     itens.push({
       label: `Reiniciar para atualizar (${atualizacaoPronta})`,
-      click: reiniciarParaAtualizar,
+      click: () => reiniciarParaAtualizar(false),
     });
   }
 
@@ -728,27 +757,94 @@ let atualizacaoPronta = null;
  * no meio de uma chamada não é arrancado dela — e se nunca clicar, continua
  * valendo a instalação no próximo encerramento, como antes.
  */
-function reiniciarParaAtualizar() {
-  registrar('atualização: reiniciando para instalar', atualizacaoPronta || '');
+function reiniciarParaAtualizar(sozinho) {
+  registrar(
+    'atualização: reiniciando para instalar',
+    atualizacaoPronta || '',
+    sozinho ? '(sozinho)' : '(a pedido)',
+  );
   saindo = true;
-  salvarEstado();
-  // `isSilent: false` mostra o instalador; `isForceRunAfter: true` reabre o
-  // programa depois, que é o que a pessoa espera ao clicar em "reiniciar".
-  setImmediate(() => autoUpdater.quitAndInstall(false, true));
+  clearInterval(relogioDaTroca);
+  // Trocando sozinho com a janela escondida, ela tem de voltar escondida. O
+  // instalador reabre o programa sem os argumentos originais, então a
+  // lembrança vai pelo arquivo de estado e é apagada na leitura.
+  const escondida = Boolean(sozinho && janela && !janela.isDestroyed() && !janela.isVisible());
+  salvarEstado(escondida ? { voltarEscondida: true } : undefined);
+  // Sozinho o instalador roda calado; a pedido ele aparece, porque quem
+  // clicou em "reiniciar" precisa ver que alguma coisa começou.
+  setImmediate(() => autoUpdater.quitAndInstall(Boolean(sozinho), true));
+}
+
+/* -------------------------------------------------------------------------- */
+
+/*
+ * TROCAR DE VERSÃO SOZINHO, SEM ATRAPALHAR NINGUÉM.
+ *
+ * Avisar resolveu metade. A outra metade é que ninguém quer ser lembrado de
+ * reiniciar um programa — a pessoa vê o aviso, pensa "agora não", e seis
+ * semanas depois ainda está na versão velha. Atualização que depende de
+ * alguém lembrar não é automática.
+ *
+ * Mas trocar na hora errada é pior do que não trocar: arrancar alguém de uma
+ * reunião com cliente para instalar uma correção de teclado seria trocar um
+ * defeito pequeno por um vexame. Então o programa espera uma brecha de
+ * verdade, e são cinco condições ao mesmo tempo:
+ *
+ *   · o chat avisou que NÃO há chamada em andamento;
+ *   · ninguém está escolhendo tela para compartilhar;
+ *   · a janela não está em foco;
+ *   · a página não está emitindo som (chamada, aviso, recado tocando);
+ *   · e faz cinco minutos que ninguém toca teclado ou mouse em NENHUM
+ *     programa — ou seja, a pessoa saiu da frente do computador.
+ *
+ * Almoço, reunião, fim do dia: a brecha aparece todo dia. Quando aparece, a
+ * troca leva segundos e a pessoa volta para o programa já novo, na mesma
+ * posição e com o mesmo zoom. Se nunca aparecer, continua valendo a
+ * instalação no encerramento, e o aviso continua lá para quem quiser agora.
+ */
+const OCIOSO_S = 300;
+const CONFERIR_A_TROCA_MS = 60_000;
+let relogioDaTroca = null;
+let emChamada = false;
+
+function podeTrocarAgora() {
+  if (!atualizacaoPronta || saindo) return false;
+  if (emChamada || escolhendoTela) return false;
+  if (!janela || janela.isDestroyed()) return false;
+  if (janela.isFocused()) return false;
+  const wc = vista && !vista.webContents.isDestroyed() ? vista.webContents : null;
+  if (wc && wc.isCurrentlyAudible()) return false;
+  if (powerMonitor.getSystemIdleTime() < OCIOSO_S) return false;
+  return true;
+}
+
+function vigiarABrecha() {
+  clearInterval(relogioDaTroca);
+  relogioDaTroca = setInterval(() => {
+    if (podeTrocarAgora()) reiniciarParaAtualizar(true);
+  }, CONFERIR_A_TROCA_MS);
 }
 
 function anunciarAtualizacao(versao) {
   atualizacaoPronta = versao;
   montarBandeja();
+  vigiarABrecha();
   if (!Notification.isSupported()) return;
   const aviso = new Notification({
     title: 'RCT Chat atualizado',
-    body: `A versão ${versao} está pronta. Clique para reiniciar agora — leva alguns segundos.`,
+    body: `A versão ${versao} está pronta e entra sozinha quando você sair da frente do computador. Clique para trocar agora.`,
     icon: icone(),
   });
-  aviso.on('click', reiniciarParaAtualizar);
+  aviso.on('click', () => reiniciarParaAtualizar(false));
   aviso.show();
 }
+
+// Se o chat recarregar ou cair no meio de uma chamada, ninguém manda o aviso
+// de que ela acabou — e a marca ficaria presa em "ocupado" para sempre,
+// segurando a atualização sem motivo. Quem reabre a página zera.
+ipcMain.on('chat:ocupado', (_e, ocupado) => {
+  emChamada = Boolean(ocupado);
+});
 
 function iniciarAtualizacao() {
   if (!app.isPackaged) return;
@@ -969,7 +1065,7 @@ ipcMain.handle('chat:gravar-preferencias', (_e, preferencias) => {
 
 ipcMain.handle('chat:reiniciar-para-atualizar', () => {
   if (!atualizacaoPronta) return false;
-  reiniciarParaAtualizar();
+  reiniciarParaAtualizar(false);
   return true;
 });
 
