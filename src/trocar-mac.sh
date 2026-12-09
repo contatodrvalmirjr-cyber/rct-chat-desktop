@@ -26,8 +26,8 @@ set -u
 
 exec >>"$REGISTRO" 2>&1
 echo "--- troca em $(date)"
-echo "de:   $DESTINO"
-echo "para: $NOVO"
+echo "instalado: $DESTINO"
+echo "novo:      $NOVO"
 
 # Dois minutos de espera. Se o programa não saiu, não troca: fica para a
 # próxima. Melhor uma versão velha funcionando do que um pacote pela metade.
