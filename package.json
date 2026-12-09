@@ -48,7 +48,7 @@
       "oneClick": true,
       "perMachine": false,
       "shortcutName": "RCT Chat",
-      "artifactName": "RCT-Chat-Windows.${ext}"
+      "artifactName": "RCT-Chat-Setup-${version}.${ext}"
     },
     "mac": {
       "target": [
@@ -71,7 +71,7 @@
       }
     },
     "dmg": {
-      "artifactName": "RCT-Chat-Mac.${ext}",
+      "artifactName": "RCT-Chat-${version}-Mac.${ext}",
       "title": "RCT Chat",
       "window": {
         "width": 560,
