@@ -232,7 +232,67 @@ function prepararSessao() {
     }
   }, { useSystemPicker: true });
 
+  /*
+   * BAIXAR ANEXO TEM DE SER COMO NO NAVEGADOR: UM CLIQUE E ACABOU.
+   *
+   * Sem este trecho o Electron abre uma caixa "Salvar como" a cada arquivo,
+   * esperando a pessoa escolher pasta e confirmar. O Chrome não faz isso: ele
+   * manda para a pasta de Downloads e avisa. Num chat em que se baixa
+   * petição, print e áudio o dia inteiro, três cliques a mais por arquivo
+   * viram muitos cliques por dia — e a primeira coisa que alguém diz é "no
+   * Chrome era mais rápido".
+   *
+   * O aviso no fim não é enfeite: sem a caixa de diálogo, nada na tela diria
+   * que o arquivo chegou nem onde. Clicar nele abre a pasta com o arquivo já
+   * selecionado.
+   */
+  sessao.on('will-download', (_evento, item) => {
+    let destino;
+    try {
+      destino = caminhoLivre(path.join(app.getPath('downloads'), item.getFilename()));
+    } catch {
+      // Sem pasta de downloads (raro), deixa o Electron perguntar, como antes.
+      return;
+    }
+    item.setSavePath(destino);
+    const nome = path.basename(destino);
+    item.once('done', (_e, estado) => {
+      if (estado !== 'completed') {
+        registrar('download: não completou', estado, nome);
+        return;
+      }
+      registrar('download: salvo', nome);
+      if (!Notification.isSupported()) return;
+      const aviso = new Notification({
+        title: 'Download concluído',
+        body: nome,
+        icon: icone(),
+        silent: true,
+      });
+      aviso.on('click', () => shell.showItemInFolder(destino));
+      aviso.show();
+    });
+  });
+
   return sessao;
+}
+
+/**
+ * Nome livre na pasta, como o navegador faz: "contrato (1).pdf".
+ *
+ * Gravar por cima do que já estava lá é perda de dado silenciosa — baixar a
+ * segunda versão de um anexo apagaria a primeira sem avisar ninguém.
+ */
+function caminhoLivre(destino) {
+  if (!fs.existsSync(destino)) return destino;
+  const pasta = path.dirname(destino);
+  const extensao = path.extname(destino);
+  const base = path.basename(destino, extensao);
+  for (let n = 1; n < 1000; n += 1) {
+    const tentativa = path.join(pasta, `${base} (${n})${extensao}`);
+    if (!fs.existsSync(tentativa)) return tentativa;
+  }
+  return destino;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -360,6 +420,34 @@ function prepararMenu() {
 function menuDoBotaoDireito(wc) {
   wc.on('context-menu', (_e, params) => {
     const itens = [];
+
+    /*
+     * As correções do corretor ortográfico.
+     *
+     * O `spellcheck` já estava ligado com dicionário em português, então a
+     * palavra errada aparecia sublinhada — e o botão direito não oferecia
+     * nada. Sublinhar sem corrigir é pior do que não sublinhar: aponta o erro
+     * e deixa a pessoa resolver à mão, enquanto no Chrome bastava um clique.
+     *
+     * "Adicionar ao dicionário" fecha o ciclo. Nome de cliente, termo
+     * jurídico e sigla do escritório são sublinhados o tempo todo, e sem esta
+     * opção ficariam sublinhados para sempre.
+     */
+    if (params.misspelledWord) {
+      for (const sugestao of params.dictionarySuggestions.slice(0, 5)) {
+        itens.push({ label: sugestao, click: () => wc.replaceMisspelling(sugestao) });
+      }
+      if (!params.dictionarySuggestions.length) {
+        itens.push({ label: 'Sem sugestões', enabled: false });
+      }
+      itens.push({ type: 'separator' });
+      itens.push({
+        label: 'Adicionar ao dicionário',
+        click: () => wc.session.addWordToSpellCheckerDictionary(params.misspelledWord),
+      });
+      itens.push({ type: 'separator' });
+    }
+
     if (params.isEditable || params.selectionText) {
       if (params.isEditable) itens.push({ role: 'cut', label: 'Recortar', enabled: params.editFlags.canCut });
       itens.push({ role: 'copy', label: 'Copiar', enabled: params.editFlags.canCopy });
@@ -601,18 +689,37 @@ function criarJanela() {
     return { action: 'deny' };
   });
 
-  // Link que sairia do chat abre no navegador do sistema, e a janela fica
-  // onde estava.
+  /*
+   * Link que sairia do chat abre no navegador do sistema, e a janela fica
+   * onde estava.
+   *
+   * ARQUIVO SOLTO NA JANELA NÃO É LINK. Antes, qualquer endereço de outra
+   * origem ia para `openExternal`, e um `file:` tem origem "null" — ou seja,
+   * conta como outra origem. Soltar um PDF fora da área de conversa fazia o
+   * Chromium tentar navegar até ele, e o programa então o ABRIA no Acrobat.
+   * A pessoa errava a mira ao anexar e um programa se abria na cara dela.
+   *
+   * Agora só sai para fora o que um link de verdade usa. O resto é só
+   * barrado, que é o que o Chrome faria.
+   */
   wc.on('will-navigate', (evento, url) => {
+    let destino = null;
     try {
-      if (new URL(url).origin !== ORIGEM) {
-        evento.preventDefault();
-        shell.openExternal(url);
-      }
+      destino = new URL(url);
     } catch {
-      evento.preventDefault();
+      destino = null;
+    }
+    if (destino && destino.origin === ORIGEM) return;
+    evento.preventDefault();
+    if (destino && ['http:', 'https:', 'mailto:', 'tel:'].includes(destino.protocol)) {
+      shell.openExternal(url);
     }
   });
+
+  // Tela cheia na chamada não precisa de nada aqui: medido no Electron 45, o
+  // pedido de dentro da `WebContentsView` já põe a JANELA em tela cheia
+  // sozinho. Ligar `enter-html-full-screen` a `setFullScreen` seria código
+  // que não conserta nada.
 
   wc.on('did-finish-load', () => {
     registrar('chat: carregado');
