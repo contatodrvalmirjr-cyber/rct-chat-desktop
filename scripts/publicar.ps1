@@ -22,8 +22,15 @@ if ($rascunhos -contains $tag) {
 # Instala exatamente o que esta no package-lock, como o fluxo do Mac ja fazia.
 # Sem isto, o instalador do Windows e o do Mac podiam sair de versoes
 # diferentes do Electron sem ninguem perceber.
-npm ci
-if ($LASTEXITCODE -ne 0) { throw 'npm ci falhou. Nada foi compilado.' }
+# O npm escreve os avisos de pacote obsoleto na saida de ERRO, e com
+# ErrorActionPreference = Stop o PowerShell trata isso como falha e aborta o
+# script com o npm tendo funcionado. Quem decide se deu certo e o codigo de
+# saida, conferido logo abaixo.
+$ErrorActionPreference = 'Continue'
+npm ci --no-audit --no-fund --loglevel=error
+$codigoDoNpm = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($codigoDoNpm -ne 0) { throw "npm ci falhou (codigo $codigoDoNpm). Nada foi compilado." }
 
 $env:GH_TOKEN = (gh auth token)
 try {
