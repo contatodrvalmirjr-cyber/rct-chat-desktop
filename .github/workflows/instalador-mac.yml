@@ -46,6 +46,45 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$APP/Contents/Info.plist"
           ls -lh dist/*.dmg
 
+      # Conferir a PASTA compilada não é conferir o ARQUIVO que a pessoa
+      # baixa. O .dmg é montado aqui e lido por dentro, porque é essa a cópia
+      # que vai para o computador de alguém — e porque o Windows, onde o resto
+      # é publicado, não consegue montar um .dmg para olhar.
+      - name: Abrir o .dmg e conferir o que tem dentro
+        run: |
+          set -e
+          DMG=$(ls dist/*.dmg)
+          PONTO=$(mktemp -d)
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$PONTO"
+          APP="$PONTO/RCT Chat.app"
+
+          echo "--- versao que a pessoa recebe ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" \
+             = "$(node -p "require('$GITHUB_WORKSPACE/package.json').version")"
+
+          echo "--- arquiteturas ---"
+          lipo -archs "$APP/Contents/MacOS/RCT Chat"
+
+          echo "--- assinatura ---"
+          codesign -dv --verbose=4 "$APP" 2>&1 | grep -E "Identifier|Signature|TeamIdentifier|flags" || true
+          codesign --verify --deep --strict "$APP"
+
+          # A pergunta que decide se o programa abre na mao de alguem. Um
+          # programa so com assinatura ad-hoc e REJEITADO pelo Gatekeeper, e e
+          # por isso que existem as instrucoes de primeira abertura: sem elas a
+          # pessoa ve "nao foi possivel verificar o desenvolvedor" e desiste.
+          echo "--- o que o Gatekeeper diz (rejeitar aqui e o esperado) ---"
+          spctl --assess --type execute --verbose=4 "$APP" 2>&1 || true
+
+          echo "--- o codigo empacotado ---"
+          npx asar list "$APP/Contents/Resources/app.asar" | grep -E "^/src|^\\\\src" || true
+
+          echo "--- versao do Electron embutido ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Frameworks/Electron Framework.framework/Resources/Info.plist" || true
+
+          hdiutil detach "$PONTO"
+
       - uses: actions/upload-artifact@v4
         with:
           name: instalador-mac
