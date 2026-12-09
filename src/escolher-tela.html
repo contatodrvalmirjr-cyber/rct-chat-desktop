@@ -1,0 +1,135 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Compartilhar a tela</title>
+<style>
+  /* Mesma paleta do resto do programa. Quem olha não tem como saber que isto
+     é uma janela do Electron e não uma parte do RCT Chat. */
+  html, body { height: 100%; margin: 0; background: #0a0f1d; }
+  body {
+    display: flex; flex-direction: column; color: #e6ecf7;
+    font-family: "Segoe UI", -apple-system, system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none; overflow: hidden;
+  }
+  header { padding: 18px 22px 10px; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  header p { font-size: 13px; opacity: .55; margin: 4px 0 0; }
+  .abas { display: flex; gap: 6px; padding: 10px 22px 0; }
+  .aba {
+    font: inherit; font-size: 13px; color: #e6ecf7; background: transparent;
+    border: 0; border-bottom: 2px solid transparent; padding: 7px 10px; cursor: pointer; opacity: .55;
+  }
+  .aba[aria-selected="true"] { opacity: 1; border-bottom-color: #3f6ae0; }
+  main {
+    flex: 1; overflow-y: auto; padding: 14px 22px;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; align-content: start;
+  }
+  .item {
+    background: #141b30; border: 2px solid transparent; border-radius: 10px;
+    padding: 8px; cursor: pointer; text-align: left; font: inherit; color: inherit;
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .item:hover { background: #1b2440; }
+  .item[aria-pressed="true"] { border-color: #3f6ae0; background: #1b2440; }
+  .item img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: #000; }
+  .item span {
+    font-size: 12px; line-height: 1.3; opacity: .8;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .vazio { grid-column: 1 / -1; opacity: .5; font-size: 13px; padding: 30px 0; text-align: center; }
+  footer {
+    display: flex; justify-content: flex-end; gap: 10px;
+    padding: 14px 22px; border-top: 1px solid #1e2740;
+  }
+  button.acao {
+    font: inherit; font-size: 14px; padding: 9px 20px; border: 0; border-radius: 8px; cursor: pointer;
+  }
+  .cancelar { background: transparent; color: #e6ecf7; opacity: .7; }
+  .cancelar:hover { opacity: 1; }
+  .confirmar { background: #3f6ae0; color: #fff; }
+  .confirmar:disabled { opacity: .35; cursor: default; }
+  .confirmar:not(:disabled):hover { background: #4f7cf0; }
+</style>
+
+<header>
+  <h1>Compartilhar a tela</h1>
+  <p>Escolha o que as outras pessoas da chamada vão ver.</p>
+</header>
+
+<div class="abas" role="tablist">
+  <button class="aba" role="tab" id="aba-telas" aria-selected="true">Telas inteiras</button>
+  <button class="aba" role="tab" id="aba-janelas" aria-selected="false">Janelas</button>
+</div>
+
+<main id="lista"></main>
+
+<footer>
+  <button class="acao cancelar" id="cancelar">Cancelar</button>
+  <button class="acao confirmar" id="confirmar" disabled>Compartilhar</button>
+</footer>
+
+<script>
+  let todas = [];
+  let mostrando = 'telas';
+  let escolhido = null;
+
+  const lista = document.getElementById('lista');
+  const confirmar = document.getElementById('confirmar');
+  const abaTelas = document.getElementById('aba-telas');
+  const abaJanelas = document.getElementById('aba-janelas');
+
+  function desenhar() {
+    const visiveis = todas.filter((f) => (mostrando === 'telas' ? f.ehTela : !f.ehTela));
+    lista.replaceChildren();
+    if (!visiveis.length) {
+      const vazio = document.createElement('p');
+      vazio.className = 'vazio';
+      vazio.textContent = mostrando === 'telas'
+        ? 'Nenhuma tela encontrada.'
+        : 'Nenhuma janela aberta para compartilhar.';
+      lista.append(vazio);
+      return;
+    }
+    for (const fonte of visiveis) {
+      const item = document.createElement('button');
+      item.className = 'item';
+      item.setAttribute('aria-pressed', String(escolhido === fonte.id));
+      const img = document.createElement('img');
+      img.src = fonte.miniatura;
+      img.alt = '';
+      const nome = document.createElement('span');
+      nome.textContent = fonte.nome;
+      nome.title = fonte.nome;
+      item.append(img, nome);
+      item.addEventListener('click', () => {
+        escolhido = fonte.id;
+        confirmar.disabled = false;
+        desenhar();
+      });
+      item.addEventListener('dblclick', () => window.escolha.escolher(fonte.id));
+      lista.append(item);
+    }
+  }
+
+  function trocarAba(qual) {
+    mostrando = qual;
+    abaTelas.setAttribute('aria-selected', String(qual === 'telas'));
+    abaJanelas.setAttribute('aria-selected', String(qual === 'janelas'));
+    desenhar();
+  }
+
+  abaTelas.addEventListener('click', () => trocarAba('telas'));
+  abaJanelas.addEventListener('click', () => trocarAba('janelas'));
+  document.getElementById('cancelar').addEventListener('click', () => window.escolha.cancelar());
+  confirmar.addEventListener('click', () => { if (escolhido) window.escolha.escolher(escolhido); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') window.escolha.cancelar();
+    if (e.key === 'Enter' && escolhido) window.escolha.escolher(escolhido);
+  });
+
+  window.escolha.aoReceber((fontes) => {
+    todas = fontes;
+    // Abre na aba que tem algo: quem só tem uma tela e nenhuma janela não
+    // deve cair numa lista vazia.
+    trocarAba(todas.some((f) => f.ehTela) ? 'telas' : 'janelas');
+  });
+</script>

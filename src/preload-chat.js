@@ -32,16 +32,43 @@ contextBridge.exposeInMainWorld('rct', {
 
   /** Clicar no aviso traz a janela e abre a conversa certa. */
   aoAbrirConversa: (callback) => {
-    ipcRenderer.on('chat:abrir', (_e, alvo) => {
+    const ouvir = (_e, alvo) => {
       try {
         callback(alvo);
       } catch {
         // o chat que trate os próprios erros; aqui não há o que fazer
       }
-    });
+    };
+    ipcRenderer.on('chat:abrir', ouvir);
+    // Devolve como se desinscrever: sem isto, cada montagem do componente
+    // deixaria mais um ouvinte pendurado, e um clique no aviso abriria a
+    // conversa tantas vezes quantas o chat tivesse sido remontado.
+    return () => ipcRenderer.removeListener('chat:abrir', ouvir);
+  },
+
+  /**
+   * O computador acabou de acordar.
+   *
+   * Dormir mata o soquete do tempo real sem avisar a página: ela continua
+   * achando que está conectada. Quem sabe que a máquina acordou é o programa,
+   * então é ele quem conta.
+   */
+  aoAcordar: (callback) => {
+    const ouvir = () => {
+      try {
+        callback();
+      } catch {
+        // idem
+      }
+    };
+    ipcRenderer.on('chat:acordou', ouvir);
+    return () => ipcRenderer.removeListener('chat:acordou', ouvir);
   },
 
   /** As preferências do programa aparecem DENTRO do chat, não num menu à parte. */
   lerPreferencias: () => ipcRenderer.invoke('chat:ler-preferencias'),
   gravarPreferencias: (p) => ipcRenderer.invoke('chat:gravar-preferencias', p),
+
+  /** Fecha, instala a versão baixada e volta. Só vale se houver uma pronta. */
+  reiniciarParaAtualizar: () => ipcRenderer.invoke('chat:reiniciar-para-atualizar'),
 });

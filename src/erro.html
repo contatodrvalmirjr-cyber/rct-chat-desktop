@@ -26,10 +26,20 @@
 <button onclick="rct.tentarDeNovo()">Tentar agora</button>
 <div class="aviso" id="contagem"></div>
 <script>
+  // A contagem era um laço fixo que recomeçava sozinho, sem relação nenhuma
+  // com a tentativa de verdade: dizia "nova tentativa em 3s" em momentos em
+  // que nada ia acontecer em 3 segundos. Agora conta UMA vez o intervalo real
+  // e depois fica quieta, em vez de inventar.
   let faltam = 15;
   const alvo = document.getElementById('contagem');
-  setInterval(() => {
-    faltam = faltam > 1 ? faltam - 1 : 15;
-    alvo.textContent = `Nova tentativa em ${faltam}s`;
+  alvo.textContent = `Nova tentativa em ${faltam}s`;
+  const relogio = setInterval(() => {
+    faltam -= 1;
+    if (faltam > 0) {
+      alvo.textContent = `Nova tentativa em ${faltam}s`;
+      return;
+    }
+    clearInterval(relogio);
+    alvo.textContent = 'Tentando…';
   }, 1000);
 </script>

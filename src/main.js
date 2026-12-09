@@ -1,6 +1,7 @@
 const {
   app, BrowserWindow, WebContentsView, ipcMain, shell, Menu, Tray,
-  nativeImage, session, dialog, net, Notification,
+  nativeImage, session, dialog, net, Notification, screen, powerMonitor,
+  desktopCapturer, clipboard,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -25,6 +26,20 @@ const EH_MAC = process.platform === 'darwin';
 const EH_WINDOWS = process.platform === 'win32';
 const REPO_INSTALADORES = 'contatodrvalmirjr-cyber/rct-chat-atualizacoes';
 
+/**
+ * Começar escondido é decidido UMA vez, aqui.
+ *
+ * Antes isto era um `esconder()` no fim do `whenReady`, e não funcionava: o
+ * `ready-to-show` dispara DEPOIS daquele trecho e chama `janela.show()`. A
+ * ordem real era esconder e logo em seguida mostrar — então quem ligava
+ * "abrir junto com o computador" via a janela pular na tela a cada boot, que
+ * é exatamente o que a opção existe para evitar.
+ *
+ * Agora quem decide é o próprio `ready-to-show`: se é para começar escondido,
+ * a janela simplesmente nunca é mostrada.
+ */
+const COMECAR_ESCONDIDO = process.argv.includes('--escondido');
+
 app.setName('RCT Chat');
 // O de teste usa outro id, para não se misturar na barra de tarefas com o
 // programa instalado.
@@ -37,10 +52,68 @@ let vista = null;
 let bandeja = null;
 let saindo = false;
 let tentandoDeNovo = null;
+let telaAtual = null;
+
+/* -------------------------------------------------------------------------- */
+/*  Registro em arquivo                                                        */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * UM ARQUIVO DE LOG, E ELE SE PAGOU NO PRIMEIRO DIA.
+ *
+ * Isto só imprimia no console quando `RCT_DEBUG` estava ligado — ou seja,
+ * nunca, no computador de quem usa. Quando o login parou de ficar salvo, a
+ * única saída foi ler o banco interno do Chromium byte a byte para descobrir
+ * o que tinha acontecido. Com este arquivo, a mesma pergunta se responde
+ * abrindo-o.
+ *
+ * O que entra aqui é só o que a CASCA faz: carregou, falhou, acordou,
+ * atualizou. Nada do conteúdo do chat, nenhum endereço de pessoa, nenhuma
+ * senha — o programa não vê nada disso, e o arquivo não é lugar para isso.
+ */
+const LIMITE_DO_LOG = 512 * 1024;
+let caminhoDoLog = null;
+
+function arquivoDoLog() {
+  if (caminhoDoLog) return caminhoDoLog;
+  try {
+    caminhoDoLog = path.join(app.getPath('userData'), 'registro.log');
+  } catch {
+    caminhoDoLog = null;
+  }
+  return caminhoDoLog;
+}
 
 function registrar(...partes) {
-  if (process.env.RCT_DEBUG) console.log(new Date().toISOString(), ...partes);
+  const linha = `${new Date().toISOString()} ${partes
+    .map((parte) => (typeof parte === 'string' ? parte : JSON.stringify(parte)))
+    .join(' ')}\n`;
+  if (process.env.RCT_DEBUG) console.log(linha.trimEnd());
+  const arquivo = arquivoDoLog();
+  if (!arquivo) return;
+  try {
+    // Passou de meio mega: o atual vira ".antigo" e começa um novo. Dois
+    // arquivos no máximo, para o registro nunca crescer sem fim na máquina
+    // de ninguém.
+    if (fs.statSync(arquivo).size > LIMITE_DO_LOG) {
+      fs.renameSync(arquivo, `${arquivo}.antigo`);
+    }
+  } catch {
+    // não existe ainda, ou está preso: o append abaixo resolve ou desiste
+  }
+  try {
+    fs.appendFileSync(arquivo, linha);
+  } catch {
+    // disco cheio ou sem permissão: registrar não pode derrubar o programa
+  }
 }
+
+process.on('uncaughtException', (erro) => {
+  registrar('ERRO não tratado:', (erro && erro.stack) || String(erro));
+});
+process.on('unhandledRejection', (motivo) => {
+  registrar('PROMESSA recusada:', (motivo && motivo.stack) || String(motivo));
+});
 
 const icone = () => nativeImage.createFromPath(path.join(__dirname, 'icone.png'));
 
@@ -66,10 +139,35 @@ function salvarEstado() {
     fs.writeFileSync(caminhoEstado(), JSON.stringify({
       maximizada: janela.isMaximized(),
       limites: janela.isMaximized() ? lerEstado().limites : janela.getBounds(),
+      zoom: vista && !vista.webContents.isDestroyed() ? vista.webContents.getZoomLevel() : 0,
     }));
   } catch {
     // não é grave: só perde o tamanho da janela
   }
+}
+
+/**
+ * A posição guardada ainda cabe em alguma tela de HOJE?
+ *
+ * Quem trabalha com o notebook num monitor na mesa guarda a janela nas
+ * coordenadas DAQUELE monitor. Sai do escritório, abre o chat, e ele nasce
+ * num lugar que não existe mais: a janela está aberta, funcionando, recebendo
+ * mensagem — e invisível. Para quem usa, o programa simplesmente não abre.
+ *
+ * Basta um pedaço da barra de título estar alcançável pelo mouse. Se nem
+ * isso, devolve nulo e a janela volta ao tamanho padrão, centralizada.
+ */
+function limitesNaTela(limites) {
+  if (!limites || typeof limites.x !== 'number' || typeof limites.y !== 'number') return null;
+  const MARGEM = 80;
+  const cabe = screen.getAllDisplays().some(({ workArea: area }) => (
+    limites.x < area.x + area.width - MARGEM
+    && limites.x + limites.width > area.x + MARGEM
+    && limites.y < area.y + area.height - 40
+    && limites.y + limites.height > area.y
+  ));
+  if (!cabe) registrar('janela: posição guardada está fora das telas de agora, usando o padrão');
+  return cabe ? limites : null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -101,7 +199,114 @@ function prepararSessao() {
     origem === ORIGEM && PERMISSOES_LIBERADAS.has(permissao)
   ));
 
+  /*
+   * COMPARTILHAR A TELA.
+   *
+   * No navegador, quem desenha o escolhedor de janelas é o próprio Chrome.
+   * Dentro do Electron esse escolhedor não existe de graça: sem este gancho,
+   * `getDisplayMedia` simplesmente falha, e o botão "Compartilhar a tela" do
+   * chat não faz nada — sem erro visível, que é a pior forma de não funcionar.
+   *
+   * `useSystemPicker` entrega o escolhedor do próprio sistema onde ele existe
+   * (Windows 11 recente, macOS 15+). Onde não existe, cai no nosso, que tem o
+   * mesmo visual do resto do programa.
+   *
+   * Nunca escolhe sozinho. Compartilhar tela sem a pessoa apontar o que
+   * compartilhar é vazamento, não conveniência — por isso cancelar devolve
+   * vazio em vez de "a tela principal".
+   */
+  sessao.setDisplayMediaRequestHandler(async (_pedido, responder) => {
+    try {
+      const fonte = await escolherTela();
+      if (!fonte) return responder({});
+      registrar('tela: compartilhando', fonte.name);
+      // Só vídeo, de propósito. O Windows sabe mandar o som do sistema junto
+      // (`audio: 'loopback'`), mas numa chamada isso captura a voz dos OUTROS
+      // saindo da caixa de som e devolve para eles: microfonia. Quem compartilha
+      // tela aqui está mostrando um documento, não um vídeo com áudio.
+      responder({ video: fonte });
+    } catch (erro) {
+      registrar('tela: escolha falhou', (erro && erro.message) || String(erro));
+      responder({});
+    }
+  }, { useSystemPicker: true });
+
   return sessao;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Escolher a tela a compartilhar                                             */
+/* -------------------------------------------------------------------------- */
+
+let escolhendoTela = false;
+
+async function escolherTela() {
+  // Dois pedidos ao mesmo tempo abririam duas janelas modais sobrepostas.
+  if (escolhendoTela) return null;
+  escolhendoTela = true;
+  // Uma janela modal presa a uma janela escondida fica escondida também — e a
+  // chamada travaria esperando uma escolha que ninguém consegue ver.
+  trazer();
+  try {
+    const fontes = await desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      thumbnailSize: { width: 320, height: 180 },
+    });
+    if (!fontes.length) return null;
+
+    return await new Promise((resolver) => {
+      const escolhedor = new BrowserWindow({
+        parent: janela && !janela.isDestroyed() ? janela : undefined,
+        modal: Boolean(janela && !janela.isDestroyed()),
+        width: 780,
+        height: 560,
+        show: false,
+        resizable: false,
+        minimizable: false,
+        maximizable: false,
+        backgroundColor: FUNDO,
+        title: 'Compartilhar a tela',
+        autoHideMenuBar: true,
+        webPreferences: {
+          preload: path.join(__dirname, 'preload-escolher.js'),
+          contextIsolation: true,
+          sandbox: true,
+        },
+      });
+
+      let respondido = false;
+      const responder = (id) => {
+        if (respondido) return;
+        respondido = true;
+        resolver(id ? fontes.find((fonte) => fonte.id === id) || null : null);
+        if (!escolhedor.isDestroyed()) escolhedor.close();
+      };
+
+      const ouvir = (evento, id) => {
+        if (evento.sender === escolhedor.webContents) responder(id);
+      };
+      ipcMain.on('tela:escolhida', ouvir);
+
+      escolhedor.on('closed', () => {
+        ipcMain.removeListener('tela:escolhida', ouvir);
+        responder(null);
+      });
+
+      escolhedor.webContents.once('did-finish-load', () => {
+        escolhedor.webContents.send('tela:fontes', fontes.map((fonte) => ({
+          id: fonte.id,
+          nome: fonte.name,
+          ehTela: fonte.id.startsWith('screen:'),
+          miniatura: fonte.thumbnail.toDataURL(),
+        })));
+        escolhedor.show();
+      });
+
+      escolhedor.loadFile(path.join(__dirname, 'escolher-tela.html'));
+    });
+  } finally {
+    escolhendoTela = false;
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -163,11 +368,14 @@ function menuDoBotaoDireito(wc) {
     }
     if (params.linkURL) {
       if (itens.length) itens.push({ type: 'separator' });
-      itens.push({ label: 'Copiar o endereço do link', click: () => require('electron').clipboard.writeText(params.linkURL) });
+      itens.push({ label: 'Copiar o endereço do link', click: () => clipboard.writeText(params.linkURL) });
     }
     // Nada de "Recarregar" nem "Inspecionar elemento": são eles que entregam
     // que por baixo existe um navegador.
-    if (itens.length) Menu.buildFromTemplate(itens).popup({ window: janela });
+    const dona = BrowserWindow.fromWebContents(wc) || janela;
+    if (itens.length && dona && !dona.isDestroyed()) {
+      Menu.buildFromTemplate(itens).popup({ window: dona });
+    }
   });
 }
 
@@ -206,19 +414,32 @@ function prepararTeclas(wc) {
     // Ctrl+W fecha para a bandeja em vez de encerrar.
     if (comando && tecla === 'w') {
       evento.preventDefault();
-      esconder();
+      const dona = BrowserWindow.fromWebContents(wc);
+      // Janela secundária (escolher tela, popup do chat) fecha de verdade.
+      if (dona && dona !== janela && !dona.isDestroyed()) dona.close();
+      else esconder();
       return;
     }
-    // Zoom, como em qualquer programa.
+    // Zoom, como em qualquer programa. Fica guardado para a próxima abertura.
     if (comando && ['+', '=', '-', '_', '0'].includes(tecla)) {
       evento.preventDefault();
       const atual = wc.getZoomLevel();
       if (tecla === '0') wc.setZoomLevel(0);
       else if (tecla === '-' || tecla === '_') wc.setZoomLevel(Math.max(atual - 0.5, -3));
       else wc.setZoomLevel(Math.min(atual + 0.5, 4));
+      if (vista && wc === vista.webContents) salvarEstado();
     }
   });
 }
+
+// Toda janela nova — inclusive a que o chat abrir sozinho — nasce com as
+// mesmas travas da principal. Antes só a principal tinha, e num popup de
+// mesma origem o F5 voltava a funcionar.
+app.on('browser-window-created', (_e, nova) => {
+  if (nova === janela) return;
+  prepararTeclas(nova.webContents);
+  menuDoBotaoDireito(nova.webContents);
+});
 
 /* -------------------------------------------------------------------------- */
 /*  A janela e a vista do chat                                                 */
@@ -232,6 +453,7 @@ function posicionar() {
 
 function mostrarChat() {
   if (!vista || !janela || janela.isDestroyed()) return;
+  telaAtual = null;
   vista.setVisible(true);
   posicionar();
 }
@@ -239,6 +461,10 @@ function mostrarChat() {
 function mostrarTela(arquivo) {
   if (!vista || !janela || janela.isDestroyed()) return;
   vista.setVisible(false);
+  // Recarregar a MESMA tela faz ela piscar. Durante a espera da rede isso
+  // aconteceria de dois em dois segundos.
+  if (telaAtual === arquivo) return;
+  telaAtual = arquivo;
   janela.webContents.loadFile(path.join(__dirname, arquivo));
 }
 
@@ -255,7 +481,7 @@ function mostrarTela(arquivo) {
  * o Wi-Fi subir.
  *
  * Esperar tem teto. `net.isOnline()` erra para menos em algumas máquinas (VPN,
- * rede corporativa), e ficar presto na tela de abertura por causa disso seria
+ * rede corporativa), e ficar preso na tela de abertura por causa disso seria
  * trocar um defeito por outro pior. Depois de meio minuto, carrega assim mesmo.
  */
 const ESPERA_DA_REDE_MS = 2_000;
@@ -268,7 +494,7 @@ function carregarChat() {
 
   if (!net.isOnline() && esperasDaRede < MAXIMO_DE_ESPERAS) {
     esperasDaRede += 1;
-    registrar('rede: ainda não subiu, esperando', esperasDaRede);
+    if (esperasDaRede === 1) registrar('rede: ainda não subiu, esperando');
     mostrarTela('abertura.html');
     tentandoDeNovo = setTimeout(carregarChat, ESPERA_DA_REDE_MS);
     return;
@@ -285,8 +511,9 @@ function tentarDeNovoMaisTarde() {
 
 function criarJanela() {
   const estado = lerEstado();
+  const limites = limitesNaTela(estado.limites);
   janela = new BrowserWindow({
-    ...(estado.limites || { width: 1280, height: 820 }),
+    ...(limites || { width: 1280, height: 820 }),
     minWidth: 900,
     minHeight: 600,
     show: false,
@@ -300,12 +527,19 @@ function criarJanela() {
       sandbox: true,
     },
   });
-  if (estado.maximizada) janela.maximize();
+  if (estado.maximizada && limites) janela.maximize();
 
   // A tela de abertura é desenhada pela PRÓPRIA janela, antes de o chat
   // existir. É ela que elimina o lampejo branco.
+  telaAtual = 'abertura.html';
   janela.webContents.loadFile(path.join(__dirname, 'abertura.html'));
-  janela.once('ready-to-show', () => janela.show());
+  janela.once('ready-to-show', () => {
+    if (COMECAR_ESCONDIDO) {
+      registrar('janela: iniciada junto com o computador, fica na bandeja');
+      return;
+    }
+    janela.show();
+  });
 
   vista = new WebContentsView({
     webPreferences: {
@@ -325,6 +559,7 @@ function criarJanela() {
   vista.setVisible(false);
 
   const wc = vista.webContents;
+  if (typeof estado.zoom === 'number') wc.setZoomLevel(estado.zoom);
   menuDoBotaoDireito(wc);
   prepararTeclas(wc);
   prepararTeclas(janela.webContents);
@@ -368,8 +603,8 @@ function criarJanela() {
     tentarDeNovoMaisTarde();
   });
 
-  wc.on('render-process-gone', () => {
-    registrar('chat: o processo caiu');
+  wc.on('render-process-gone', (_e, detalhes) => {
+    registrar('chat: o processo caiu', (detalhes && detalhes.reason) || '');
     mostrarTela('abertura.html');
     carregarChat();
   });
@@ -405,29 +640,71 @@ function trazer() {
 }
 
 /* -------------------------------------------------------------------------- */
+/*  Acordar do sono                                                            */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * O computador dorme e as conexões morrem com ele.
+ *
+ * Ao acordar, o soquete do tempo real está morto mas ninguém avisou a página:
+ * ela continua achando que está conectada, e as mensagens só voltam quando
+ * algo a faz reparar. Era parte do "a mensagem demora um minuto".
+ *
+ * O programa é quem sabe que a máquina acordou, então é ele quem conta. O
+ * chat se vira com isso: refaz as listas e reconecta. Se a rede ainda não
+ * subiu, a própria página tenta de novo depois — aqui só damos o empurrão.
+ */
+powerMonitor.on('resume', () => {
+  registrar('sistema: acordou');
+  if (!vista || vista.webContents.isDestroyed()) return;
+  if (telaAtual) {
+    // Estava na tela de erro ou de abertura: a hora de voltar é agora.
+    carregarChat();
+    return;
+  }
+  vista.webContents.send('chat:acordou');
+});
+
+/* -------------------------------------------------------------------------- */
 /*  Bandeja                                                                    */
 /* -------------------------------------------------------------------------- */
+
+function montarBandeja() {
+  if (!bandeja) return;
+  const itens = [{ label: 'Abrir o RCT Chat', click: trazer }];
+
+  if (atualizacaoPronta) {
+    itens.push({ type: 'separator' });
+    itens.push({
+      label: `Reiniciar para atualizar (${atualizacaoPronta})`,
+      click: reiniciarParaAtualizar,
+    });
+  }
+
+  itens.push(
+    { type: 'separator' },
+    {
+      label: 'Abrir junto com o computador',
+      type: 'checkbox',
+      checked: app.getLoginItemSettings().openAtLogin,
+      click: (item) => {
+        app.setLoginItemSettings({ openAtLogin: item.checked, args: ['--escondido'] });
+        registrar('abrir junto com o computador:', item.checked ? 'ligado' : 'desligado');
+      },
+    },
+    { type: 'separator' },
+    { label: 'Encerrar', click: () => { saindo = true; app.quit(); } },
+  );
+
+  bandeja.setContextMenu(Menu.buildFromTemplate(itens));
+}
 
 function criarBandeja() {
   const pequeno = icone().resize({ width: EH_MAC ? 18 : 32, height: EH_MAC ? 18 : 32 });
   if (EH_MAC) pequeno.setTemplateImage(true);
   bandeja = new Tray(pequeno);
   bandeja.setToolTip('RCT Chat');
-  bandeja.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Abrir o RCT Chat', click: trazer },
-    { type: 'separator' },
-    {
-      label: 'Abrir junto com o computador',
-      type: 'checkbox',
-      checked: app.getLoginItemSettings().openAtLogin,
-      click: (item) => app.setLoginItemSettings({
-        openAtLogin: item.checked,
-        args: ['--escondido'],
-      }),
-    },
-    { type: 'separator' },
-    { label: 'Encerrar', click: () => { saindo = true; app.quit(); } },
-  ]));
+  montarBandeja();
   bandeja.on('click', trazer);
   bandeja.on('double-click', trazer);
 }
@@ -435,6 +712,43 @@ function criarBandeja() {
 /* -------------------------------------------------------------------------- */
 /*  Atualização do programa                                                    */
 /* -------------------------------------------------------------------------- */
+
+let atualizacaoPronta = null;
+
+/*
+ * BAIXAR NÃO É INSTALAR.
+ *
+ * `autoInstallOnAppQuit` só age quando o programa ENCERRA de verdade — e aqui
+ * fechar manda para a bandeja. Ninguém escolhe "Encerrar": o chat fica aberto
+ * semanas. Medido na máquina: um instalador de 122 MB parado esperando, de um
+ * dia para o outro, enquanto o programa rodava a versão velha.
+ *
+ * Então, quando a nova versão termina de baixar, o programa fala. Sem
+ * interromper: um aviso do sistema, um item na bandeja, e pronto. Quem estiver
+ * no meio de uma chamada não é arrancado dela — e se nunca clicar, continua
+ * valendo a instalação no próximo encerramento, como antes.
+ */
+function reiniciarParaAtualizar() {
+  registrar('atualização: reiniciando para instalar', atualizacaoPronta || '');
+  saindo = true;
+  salvarEstado();
+  // `isSilent: false` mostra o instalador; `isForceRunAfter: true` reabre o
+  // programa depois, que é o que a pessoa espera ao clicar em "reiniciar".
+  setImmediate(() => autoUpdater.quitAndInstall(false, true));
+}
+
+function anunciarAtualizacao(versao) {
+  atualizacaoPronta = versao;
+  montarBandeja();
+  if (!Notification.isSupported()) return;
+  const aviso = new Notification({
+    title: 'RCT Chat atualizado',
+    body: `A versão ${versao} está pronta. Clique para reiniciar agora — leva alguns segundos.`,
+    icon: icone(),
+  });
+  aviso.on('click', reiniciarParaAtualizar);
+  aviso.show();
+}
 
 function iniciarAtualizacao() {
   if (!app.isPackaged) return;
@@ -454,7 +768,7 @@ function iniciarAtualizacao() {
         if (!nova || !maior(nova, app.getVersion())) return;
         const dmg = (info.assets || []).find((a) => a.name.endsWith('.dmg'));
         if (!dmg) return;
-        const escolha = await dialog.showMessageBox(janela, {
+        const opcoes = {
           type: 'info',
           title: 'RCT Chat',
           message: `A versão ${nova} está disponível.`,
@@ -462,10 +776,13 @@ function iniciarAtualizacao() {
           buttons: ['Baixar agora', 'Depois'],
           defaultId: 0,
           cancelId: 1,
-        });
+        };
+        const escolha = janela && !janela.isDestroyed()
+          ? await dialog.showMessageBox(janela, opcoes)
+          : await dialog.showMessageBox(opcoes);
         if (escolha.response === 0) shell.openExternal(dmg.browser_download_url);
       } catch (erro) {
-        registrar('atualização (Mac): falhou', erro && erro.message);
+        registrar('atualização (Mac): falhou', (erro && erro.message) || String(erro));
       }
     };
     setTimeout(conferir, 30_000);
@@ -475,10 +792,13 @@ function iniciarAtualizacao() {
 
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('error', (erro) => registrar('atualização: erro', erro && erro.message));
-  autoUpdater.on('update-downloaded', (info) => registrar('atualização: pronta', info.version));
+  autoUpdater.on('error', (erro) => registrar('atualização: erro', (erro && erro.message) || String(erro)));
+  autoUpdater.on('update-downloaded', (info) => {
+    registrar('atualização: pronta', info.version);
+    anunciarAtualizacao(info.version);
+  });
   const verificar = () => autoUpdater.checkForUpdates().catch((erro) => {
-    registrar('atualização: falhou', erro && erro.message);
+    registrar('atualização: falhou', (erro && erro.message) || String(erro));
   });
   setTimeout(verificar, 30_000);
   setInterval(verificar, INTERVALO_ATUALIZACAO_MS);
@@ -494,14 +814,50 @@ function maior(a, b) {
 }
 
 /* -------------------------------------------------------------------------- */
-
-/* -------------------------------------------------------------------------- */
 /*  A ponte com o chat                                                         */
 /* -------------------------------------------------------------------------- */
 
 let naoLidas = 0;
 
-function aplicarEmblema() {
+/**
+ * A bolinha vermelha com o número, desenhada na hora.
+ *
+ * Antes isto sobrepunha o PRÓPRIO ícone do programa, reduzido a 16 pixels, em
+ * cima do ícone do programa — logo sobre logo, invisível na prática. O número
+ * existia só no título.
+ *
+ * Quem desenha é a página da própria janela (a tela de abertura, que continua
+ * carregada por baixo da vista do chat), num `canvas` solto que nunca aparece.
+ * É código nosso rodando em página nossa: o chat não é tocado.
+ */
+async function desenharEmblema(numero) {
+  if (!janela || janela.isDestroyed()) return null;
+  const texto = numero > 99 ? '99+' : String(numero);
+  const codigo = `
+    (() => {
+      const t = ${JSON.stringify(texto)};
+      const c = document.createElement('canvas');
+      c.width = 32; c.height = 32;
+      const p = c.getContext('2d');
+      p.beginPath(); p.arc(16, 16, 15, 0, Math.PI * 2);
+      p.fillStyle = '#e5484d'; p.fill();
+      p.fillStyle = '#ffffff';
+      p.font = 'bold ' + (t.length > 2 ? 13 : t.length > 1 ? 17 : 21) + 'px "Segoe UI", sans-serif';
+      p.textAlign = 'center'; p.textBaseline = 'middle';
+      p.fillText(t, 16, 17);
+      return c.toDataURL('image/png');
+    })()
+  `;
+  try {
+    const url = await janela.webContents.executeJavaScript(codigo, true);
+    const desenho = nativeImage.createFromDataURL(url);
+    return desenho.isEmpty() ? null : desenho;
+  } catch {
+    return null;
+  }
+}
+
+async function aplicarEmblema() {
   if (!janela || janela.isDestroyed()) return;
   // O título carrega o número também: é o que aparece ao passar o mouse na
   // barra de tarefas, e funciona em qualquer sistema.
@@ -512,25 +868,56 @@ function aplicarEmblema() {
     // onde o sistema não tem bolinha no ícone, o título acima já diz
   }
   if (EH_WINDOWS) {
-    // A marca sobreposta no ícone da barra de tarefas. Sem número — desenhar
-    // dígito aqui exigiria uma tela de desenho; o ponto diz "tem coisa nova",
-    // e o número está no título e dentro do chat.
-    janela.setOverlayIcon(naoLidas > 0 ? icone().resize({ width: 16, height: 16 }) : null,
-      naoLidas > 0 ? `${naoLidas} não lidas` : '');
+    if (naoLidas > 0) {
+      const desenho = await desenharEmblema(naoLidas);
+      if (janela && !janela.isDestroyed()) {
+        janela.setOverlayIcon(desenho || icone().resize({ width: 16, height: 16 }), `${naoLidas} não lidas`);
+      }
+    } else {
+      janela.setOverlayIcon(null, '');
+    }
   }
   if (bandeja) bandeja.setToolTip(naoLidas > 0 ? `RCT Chat — ${naoLidas} não lidas` : 'RCT Chat');
 }
 
 ipcMain.on('chat:emblema', (_e, total) => {
   naoLidas = Math.max(0, Number(total) || 0);
-  aplicarEmblema();
+  void aplicarEmblema();
 });
 
-ipcMain.on('chat:avisar', (_e, aviso) => {
-  if (!Notification.isSupported()) return;
-  // Janela em foco não precisa de aviso do sistema: a mensagem já está na
-  // tela da pessoa.
-  if (janela && !janela.isDestroyed() && janela.isFocused() && janela.isVisible()) return;
+/*
+ * TRINTA MENSAGENS NÃO SÃO TRINTA AVISOS.
+ *
+ * Num canal movimentado, uma rajada virava uma fila de caixinhas empilhadas,
+ * uma por mensagem, cada uma com o seu som. Passado o limite, o programa
+ * cala e junta tudo num aviso só no fim da janela de tempo — que é o que
+ * qualquer programa de mensagem faz, e o que a pessoa realmente quer saber:
+ * "chegou coisa, vai lá ver".
+ */
+const JANELA_DE_AVISOS_MS = 12_000;
+const MAXIMO_POR_JANELA = 3;
+let avisosNaJanela = 0;
+let represados = 0;
+let relogioDaJanela = null;
+
+function abrirJanelaDeAvisos() {
+  if (relogioDaJanela) return;
+  relogioDaJanela = setTimeout(() => {
+    relogioDaJanela = null;
+    const quantos = represados;
+    avisosNaJanela = 0;
+    represados = 0;
+    if (quantos > 0) {
+      mostrarAviso({
+        titulo: 'RCT Chat',
+        corpo: quantos === 1 ? 'Mais uma mensagem nova' : `Mais ${quantos} mensagens novas`,
+        alvo: null,
+      });
+    }
+  }, JANELA_DE_AVISOS_MS);
+}
+
+function mostrarAviso(aviso) {
   const n = new Notification({
     title: aviso.titulo,
     body: aviso.corpo,
@@ -544,12 +931,28 @@ ipcMain.on('chat:avisar', (_e, aviso) => {
     }
   });
   n.show();
+}
+
+ipcMain.on('chat:avisar', (_e, aviso) => {
+  if (!Notification.isSupported()) return;
+  // Janela em foco não precisa de aviso do sistema: a mensagem já está na
+  // tela da pessoa.
+  if (janela && !janela.isDestroyed() && janela.isFocused() && janela.isVisible()) return;
+
+  abrirJanelaDeAvisos();
+  if (avisosNaJanela >= MAXIMO_POR_JANELA) {
+    represados += 1;
+    return;
+  }
+  avisosNaJanela += 1;
+  mostrarAviso(aviso);
 });
 
 ipcMain.handle('chat:ler-preferencias', () => ({
   abrirComOComputador: app.getLoginItemSettings().openAtLogin,
   versao: app.getVersion(),
   sistema: EH_MAC ? 'mac' : 'windows',
+  atualizacaoPronta,
 }));
 
 ipcMain.handle('chat:gravar-preferencias', (_e, preferencias) => {
@@ -558,11 +961,20 @@ ipcMain.handle('chat:gravar-preferencias', (_e, preferencias) => {
       openAtLogin: preferencias.abrirComOComputador,
       args: ['--escondido'],
     });
+    registrar('abrir junto com o computador:', preferencias.abrirComOComputador ? 'ligado' : 'desligado');
+    montarBandeja();
   }
   return { abrirComOComputador: app.getLoginItemSettings().openAtLogin };
 });
 
+ipcMain.handle('chat:reiniciar-para-atualizar', () => {
+  if (!atualizacaoPronta) return false;
+  reiniciarParaAtualizar();
+  return true;
+});
+
 ipcMain.on('tela:tentar-de-novo', () => {
+  esperasDaRede = 0;
   mostrarTela('abertura.html');
   carregarChat();
 });
@@ -574,10 +986,9 @@ app.on('window-all-closed', () => {});
 app.on('before-quit', () => { saindo = true; salvarEstado(); });
 
 app.whenReady().then(() => {
+  registrar('programa: abrindo', app.getVersion(), ...(COMECAR_ESCONDIDO ? ['(escondido)'] : []));
   prepararMenu();
   criarJanela();
   criarBandeja();
   iniciarAtualizacao();
-  // Iniciado junto com o computador: começa na bandeja, sem roubar a tela.
-  if (process.argv.includes('--escondido')) esconder();
 });

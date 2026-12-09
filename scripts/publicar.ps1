@@ -19,6 +19,12 @@ if ($rascunhos -contains $tag) {
   gh release create $tag -R $repo --title $versao --notes "RCT Chat $versao" --draft
 }
 
+# Instala exatamente o que esta no package-lock, como o fluxo do Mac ja fazia.
+# Sem isto, o instalador do Windows e o do Mac podiam sair de versoes
+# diferentes do Electron sem ninguem perceber.
+npm ci
+if ($LASTEXITCODE -ne 0) { throw 'npm ci falhou. Nada foi compilado.' }
+
 $env:GH_TOKEN = (gh auth token)
 try {
   # Pasta propria por versao: o electron-builder nao precisa apagar a anterior,
