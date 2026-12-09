@@ -242,9 +242,39 @@ function mostrarTela(arquivo) {
   janela.webContents.loadFile(path.join(__dirname, arquivo));
 }
 
+/*
+ * ABRIR SEM REDE É PIOR DO QUE ESPERAR DOIS SEGUNDOS.
+ *
+ * O chat tem service worker, então sem rede a página abre do mesmo jeito —
+ * vinda do cache. O que NÃO abre é o servidor: a sessão guardada está
+ * vencida, a renovação não alcança ninguém, e o chat cai na tela de entrar
+ * com o login intacto no disco. A pessoa digita a senha de cabeça e conclui
+ * que o programa não salva nada.
+ *
+ * É o caso da manhã: o computador acorda e o programa carrega o chat antes de
+ * o Wi-Fi subir.
+ *
+ * Esperar tem teto. `net.isOnline()` erra para menos em algumas máquinas (VPN,
+ * rede corporativa), e ficar presto na tela de abertura por causa disso seria
+ * trocar um defeito por outro pior. Depois de meio minuto, carrega assim mesmo.
+ */
+const ESPERA_DA_REDE_MS = 2_000;
+const MAXIMO_DE_ESPERAS = 15;
+let esperasDaRede = 0;
+
 function carregarChat() {
   clearTimeout(tentandoDeNovo);
   if (!vista) return;
+
+  if (!net.isOnline() && esperasDaRede < MAXIMO_DE_ESPERAS) {
+    esperasDaRede += 1;
+    registrar('rede: ainda não subiu, esperando', esperasDaRede);
+    mostrarTela('abertura.html');
+    tentandoDeNovo = setTimeout(carregarChat, ESPERA_DA_REDE_MS);
+    return;
+  }
+
+  esperasDaRede = 0;
   vista.webContents.loadURL(ENDERECO).catch(() => undefined);
 }
 
