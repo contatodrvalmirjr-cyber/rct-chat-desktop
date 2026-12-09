@@ -1,0 +1,5 @@
+# Script de shell com fim de linha do Windows nao roda no macOS: o /bin/sh
+# tenta executar "\r" e para na primeira linha. Em maquina Windows o git
+# converte por padrao, e o src/trocar-mac.sh e justamente o que troca a versao
+# instalada no Mac -- quebrar ali deixaria todo mundo parado na versao velha.
+*.sh text eol=lf
