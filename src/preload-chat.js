@@ -81,4 +81,32 @@ contextBridge.exposeInMainWorld('rct', {
 
   /** Fecha, instala a versão baixada e volta. Só vale se houver uma pronta. */
   reiniciarParaAtualizar: () => ipcRenderer.invoke('chat:reiniciar-para-atualizar'),
+
+  /**
+   * A época do tema ('normal' | 'natal' | 'novo' | 'carnaval'): o programa
+   * troca o ícone da janela, da bandeja e dos atalhos para combinar.
+   */
+  epoca: (epoca) => ipcRenderer.send('chat:epoca', String(epoca)),
+
+  /**
+   * "Ouvindo agora": a música do Spotify, que o programa lê do Windows.
+   *
+   * Só no Windows por enquanto — no Mac a Apple fechou essa central para
+   * outros programas. O chat liga a leitura (`vigiarMusica(true)`), e a cada
+   * mudança recebe `{ musica, artista, capa, tocando }`, ou `null` quando o
+   * Spotify não está aberto. Desligar para o leitor de vez.
+   */
+  musicaDisponivel: process.platform === 'win32',
+  vigiarMusica: (sim) => ipcRenderer.send('chat:vigiar-musica', Boolean(sim)),
+  aoMudarMusica: (callback) => {
+    const ouvir = (_e, musica) => {
+      try {
+        callback(musica);
+      } catch {
+        // idem
+      }
+    };
+    ipcRenderer.on('chat:musica', ouvir);
+    return () => ipcRenderer.removeListener('chat:musica', ouvir);
+  },
 });

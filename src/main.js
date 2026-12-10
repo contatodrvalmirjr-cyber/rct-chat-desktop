@@ -12,7 +12,9 @@ const { spawn, execFile } = require('child_process');
 // versão publicada para o Mac.
 const yaml = require('js-yaml');
 
-const ENDERECO = 'https://rct-chat.lovable.app/app';
+// O de teste (`npm start`) pode apontar para um chat rodando no próprio
+// computador, com RCT_ENDERECO. O programa instalado ignora a variável.
+const ENDERECO = (!app.isPackaged && process.env.RCT_ENDERECO) || 'https://rct-chat.lovable.app/app';
 const ORIGEM = new URL(ENDERECO).origin;
 
 const ESPERA_NOVA_TENTATIVA_MS = 15_000;
@@ -49,6 +51,9 @@ app.setName('RCT Chat');
 // O de teste usa outro id, para não se misturar na barra de tarefas com o
 // programa instalado.
 if (EH_WINDOWS) app.setAppUserModelId(app.isPackaged ? 'br.com.rct.chat' : 'br.com.rct.chat.teste');
+// E outra pasta de dados: sem isto, o de teste dividia login e trava de
+// "um só aberto" com o instalado, e nem abria com ele rodando.
+if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'RCT Chat (teste)'));
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -121,6 +126,157 @@ process.on('unhandledRejection', (motivo) => {
 });
 
 const icone = () => nativeImage.createFromPath(path.join(__dirname, 'icone.png'));
+
+/* -------------------------------------------------------------------------- */
+/*  O ícone da época                                                           */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * Natal, Ano Novo e Carnaval: o ícone troca junto com o tema do chat. Quem
+ * decide a época é o CHAT (`chat:epoca`), que já sabe as datas, o fuso de
+ * Brasília e se a pessoa desligou "Temas da época". O programa só obedece.
+ *
+ * Troca em três lugares, só no Windows:
+ *   · a janela (e com ela o botão da barra de tarefas);
+ *   · a bandeja, perto do relógio;
+ *   · os atalhos — Área de Trabalho, Menu Iniciar e o fixado na barra.
+ *
+ * Os atalhos são o ponto delicado:
+ *   · O Windows não lê ícone de dentro do .asar, então o .ico é copiado para
+ *     a pasta de dados. O nome leva a versão: o Windows guarda ícones em
+ *     memória pelo caminho, e um caminho novo nunca mostra o desenho velho.
+ *   · Só se mexe em atalho que aponta para ESTE programa. Um "RCT Chat.lnk"
+ *     que a pessoa tenha feito para outra coisa fica como está.
+ *   · Toda atualização do programa recria os atalhos com o ícone padrão. Por
+ *     isso a época é reaplicada a cada abertura (só grava se estiver diferente).
+ *
+ * Os desenhos e o gerador: build/icones-da-epoca/ e
+ * scripts/gerar-icones-da-epoca.js. O "normal" é o ícone de sempre.
+ */
+const EPOCAS = new Set(['normal', 'natal', 'novo', 'carnaval']);
+
+function caminhoDaEpoca() {
+  return path.join(app.getPath('userData'), 'epoca.json');
+}
+
+function lerEpocaGuardada() {
+  try {
+    const { epoca } = JSON.parse(fs.readFileSync(caminhoDaEpoca(), 'utf8'));
+    return EPOCAS.has(epoca) ? epoca : 'normal';
+  } catch {
+    return 'normal';
+  }
+}
+
+let epocaAtual = 'normal';
+
+function iconeDaEpoca(epoca) {
+  if (!EH_WINDOWS || epoca === 'normal') return icone();
+  const imagem = nativeImage.createFromPath(path.join(__dirname, 'icones', `${epoca}.png`));
+  return imagem.isEmpty() ? icone() : imagem;
+}
+
+/** O .ico da época fora do pacote, onde o Windows consegue ler. */
+function icoForaDoPacote(epoca) {
+  const pasta = path.join(app.getPath('userData'), 'icones');
+  const destino = path.join(pasta, `${epoca}-${app.getVersion()}.ico`);
+  if (!fs.existsSync(destino)) {
+    fs.mkdirSync(pasta, { recursive: true });
+    fs.copyFileSync(path.join(__dirname, 'icones', `${epoca}.ico`), destino);
+  }
+  return destino;
+}
+
+/** Apaga os .ico de versões e épocas que nenhum atalho usa mais. */
+function limparIcosVelhos(manter) {
+  const pasta = path.join(app.getPath('userData'), 'icones');
+  try {
+    for (const nome of fs.readdirSync(pasta)) {
+      const arquivo = path.join(pasta, nome);
+      if (arquivo !== manter && nome.endsWith('.ico')) fs.rmSync(arquivo, { force: true });
+    }
+  } catch {
+    // pasta ainda não existe: nada a limpar
+  }
+}
+
+const mesmoCaminho = (a, b) => Boolean(a && b) && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+/** Os atalhos que podem ser deste programa, em todo lugar onde o Windows os põe. */
+function atalhosCandidatos() {
+  if (!EH_WINDOWS) return [];
+  // O de teste nunca mexe nos atalhos de verdade: só nos de uma pasta de
+  // teste, se ela for indicada.
+  const pastas = app.isPackaged
+    ? [
+      app.getPath('desktop'),
+      path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+      path.join(app.getPath('appData'), 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar'),
+    ]
+    : [process.env.RCT_ATALHOS_TESTE].filter(Boolean);
+  const atalhos = [];
+  for (const pasta of pastas) {
+    try {
+      for (const nome of fs.readdirSync(pasta)) {
+        if (nome.toLowerCase().endsWith('.lnk')) atalhos.push(path.join(pasta, nome));
+      }
+    } catch {
+      // pasta que não existe neste computador
+    }
+  }
+  return atalhos;
+}
+
+function trocarIconeDosAtalhos(epoca) {
+  if (!EH_WINDOWS) return;
+  let desejado;
+  try {
+    desejado = epoca === 'normal' ? process.execPath : icoForaDoPacote(epoca);
+  } catch (erro) {
+    registrar('ícone: não copiei o .ico', String(erro));
+    return;
+  }
+  let trocados = 0;
+  for (const atalho of atalhosCandidatos()) {
+    let dados;
+    try {
+      dados = shell.readShortcutLink(atalho);
+    } catch {
+      continue;
+    }
+    if (!mesmoCaminho(dados.target, process.execPath)) continue;
+    // Já está certo. No normal, atalho sem ícone próprio também é o de sempre.
+    if (mesmoCaminho(dados.icon, desejado) || (epoca === 'normal' && !dados.icon)) continue;
+    try {
+      if (shell.writeShortcutLink(atalho, 'update', { icon: desejado, iconIndex: 0 })) trocados += 1;
+    } catch (erro) {
+      registrar('ícone: não troquei um atalho', String(erro));
+    }
+  }
+  limparIcosVelhos(epoca === 'normal' ? null : desejado);
+  if (!trocados) return;
+  registrar('ícone: atalhos trocados', epoca, `(${trocados})`);
+  // Pede ao Windows para redesenhar os ícones agora, e não no próximo login.
+  execFile('ie4uinit.exe', ['-show'], { windowsHide: true }, () => undefined);
+}
+
+function aplicarEpoca(epoca, deOnde) {
+  if (!EPOCAS.has(epoca)) return;
+  if (epoca !== epocaAtual) {
+    epocaAtual = epoca;
+    registrar('ícone: época', epoca, deOnde);
+    try {
+      fs.writeFileSync(caminhoDaEpoca(), JSON.stringify({ epoca }));
+    } catch {
+      // perde só a lembrança: na próxima abertura o chat avisa de novo
+    }
+  }
+  if (!EH_WINDOWS) return;
+  const imagem = iconeDaEpoca(epoca);
+  if (janela && !janela.isDestroyed()) janela.setIcon(imagem);
+  if (bandeja) bandeja.setImage(imagem.resize({ width: 32, height: 32 }));
+  trocarIconeDosAtalhos(epoca);
+}
 
 /* -------------------------------------------------------------------------- */
 /*  Onde a janela estava da última vez                                         */
@@ -635,7 +791,9 @@ function criarJanela() {
     minHeight: 600,
     show: false,
     backgroundColor: FUNDO,
-    icon: icone(),
+    // Já com o ícone da época guardado: sem isto, a barra mostraria o normal
+    // por alguns segundos, até o chat carregar e avisar.
+    icon: iconeDaEpoca(epocaAtual),
     title: 'RCT Chat',
     autoHideMenuBar: true,
     webPreferences: {
@@ -841,7 +999,7 @@ function montarBandeja() {
 }
 
 function criarBandeja() {
-  const pequeno = icone().resize({ width: EH_MAC ? 18 : 32, height: EH_MAC ? 18 : 32 });
+  const pequeno = iconeDaEpoca(epocaAtual).resize({ width: EH_MAC ? 18 : 32, height: EH_MAC ? 18 : 32 });
   if (EH_MAC) pequeno.setTemplateImage(true);
   bandeja = new Tray(pequeno);
   bandeja.setToolTip('RCT Chat');
@@ -1313,6 +1471,155 @@ ipcMain.on('chat:avisar', (_e, aviso) => {
   mostrarAviso(aviso);
 });
 
+/* -------------------------------------------------------------------------- */
+/*  Ouvindo agora: a música do Spotify, lida do Windows                        */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * O Spotify não deixa um app como o RCT ler o que a pessoa ouve (desde
+ * fevereiro de 2026, só 5 pessoas por app). Mas o Windows sabe: é a central
+ * de mídia que aparece nas teclas de volume. Quem pergunta a ela é
+ * `musica-do-windows.ps1`, rodando escondido, que escreve uma linha JSON a
+ * cada mudança. Aqui a capa é reduzida e tudo segue para o chat, que decide
+ * se mostra (a escolha é da pessoa, em Meu perfil).
+ *
+ * Só roda enquanto o chat pede: desligado em Meu perfil, nem existe.
+ *
+ * O registro diz só que o leitor ligou ou caiu — nunca o nome da música:
+ * o arquivo de log não é lugar para o que a pessoa faz.
+ */
+let leitorDeMusica = null;
+let querMusica = false;
+let ultimaMusica = null;
+let quedasDoLeitor = 0;
+let religarLeitor = null;
+const capaGuardada = { original: null, pequena: null };
+
+function scriptDaMusica() {
+  // Lido de dentro do pacote (o fs do Electron abre o .asar) e passado
+  // codificado: o PowerShell sozinho não consegue abrir arquivo do .asar.
+  const texto = fs.readFileSync(path.join(__dirname, 'musica-do-windows.ps1'), 'utf8');
+  return Buffer.from(texto, 'utf16le').toString('base64');
+}
+
+/** A capa do Windows vem grande (até 1000px). O cartão usa 48px. */
+function capaPequena(base64) {
+  if (!base64) return null;
+  if (capaGuardada.original === base64) return capaGuardada.pequena;
+  let pequena = null;
+  try {
+    const imagem = nativeImage.createFromBuffer(Buffer.from(base64, 'base64'));
+    if (!imagem.isEmpty()) {
+      const jpeg = imagem.resize({ width: 128, height: 128, quality: 'good' }).toJPEG(75);
+      const url = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+      // O mesmo limite do banco (Passo 88 do chat).
+      if (url.length <= 40000) pequena = url;
+    }
+  } catch {
+    pequena = null;
+  }
+  capaGuardada.original = base64;
+  capaGuardada.pequena = pequena;
+  return pequena;
+}
+
+function enviarMusica(musica) {
+  ultimaMusica = musica;
+  if (vista && !vista.webContents.isDestroyed()) vista.webContents.send('chat:musica', musica);
+}
+
+function ligarLeitorDeMusica() {
+  if (!EH_WINDOWS || leitorDeMusica || !querMusica || saindo) return;
+  let filho;
+  try {
+    filho = spawn('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-EncodedCommand', scriptDaMusica(),
+    ], {
+      windowsHide: true,
+      // O leitor termina sozinho se este programa sumir sem avisar.
+      env: { ...process.env, RCT_PAI: String(process.pid) },
+    });
+  } catch (erro) {
+    registrar('música: o leitor não abriu', String(erro));
+    return;
+  }
+  leitorDeMusica = filho;
+  registrar('música: leitor ligado');
+
+  let resto = '';
+  filho.stdout.setEncoding('utf8');
+  filho.stdout.on('data', (pedaco) => {
+    resto += pedaco;
+    let fim;
+    while ((fim = resto.indexOf('\n')) >= 0) {
+      const linha = resto.slice(0, fim).trim();
+      resto = resto.slice(fim + 1);
+      if (!linha) continue;
+      quedasDoLeitor = 0;
+      let lida = null;
+      try {
+        lida = JSON.parse(linha);
+      } catch {
+        continue;
+      }
+      enviarMusica(lida && lida.musica && lida.artista ? {
+        musica: String(lida.musica),
+        artista: String(lida.artista),
+        tocando: Boolean(lida.tocando),
+        capa: capaPequena(lida.capa),
+      } : null);
+    }
+  });
+  // Só o ruído de progresso do PowerShell: lido e jogado fora, para o
+  // processo não travar com o cano cheio.
+  filho.stderr.resume();
+  filho.on('error', (erro) => registrar('música: erro no leitor', String(erro)));
+  filho.on('exit', (codigo) => {
+    if (leitorDeMusica === filho) leitorDeMusica = null;
+    if (!querMusica || saindo) return;
+    quedasDoLeitor += 1;
+    registrar('música: o leitor caiu', `código ${codigo}`, `vez ${quedasDoLeitor}`);
+    // Caiu cinco vezes seguidas sem dizer nada: algo neste Windows não deixa.
+    // Para de tentar até o chat pedir de novo (ao recarregar, por exemplo).
+    if (quedasDoLeitor >= 5) return;
+    religarLeitor = setTimeout(() => {
+      religarLeitor = null;
+      ligarLeitorDeMusica();
+    }, 5000 * quedasDoLeitor);
+  });
+}
+
+function desligarLeitorDeMusica() {
+  if (religarLeitor) clearTimeout(religarLeitor);
+  religarLeitor = null;
+  if (leitorDeMusica) {
+    try {
+      leitorDeMusica.kill();
+    } catch {
+      // já tinha saído
+    }
+    leitorDeMusica = null;
+    registrar('música: leitor desligado');
+  }
+  ultimaMusica = null;
+}
+
+ipcMain.on('chat:vigiar-musica', (_e, sim) => {
+  querMusica = EH_WINDOWS && Boolean(sim);
+  if (!querMusica) {
+    desligarLeitorDeMusica();
+    return;
+  }
+  if (leitorDeMusica) {
+    // A página recarregou com o leitor já rodando: conta de novo o que toca.
+    enviarMusica(ultimaMusica);
+    return;
+  }
+  quedasDoLeitor = 0;
+  ligarLeitorDeMusica();
+});
+
 ipcMain.handle('chat:ler-preferencias', () => ({
   abrirComOComputador: app.getLoginItemSettings().openAtLogin,
   versao: app.getVersion(),
@@ -1348,12 +1655,18 @@ app.on('second-instance', trazer);
 app.on('activate', trazer);
 // Com bandeja, fechar a última janela não encerra o programa.
 app.on('window-all-closed', () => {});
-app.on('before-quit', () => { saindo = true; salvarEstado(); });
+app.on('before-quit', () => { saindo = true; salvarEstado(); desligarLeitorDeMusica(); });
 
 app.whenReady().then(() => {
   registrar('programa: abrindo', app.getVersion(), ...(COMECAR_ESCONDIDO ? ['(escondido)'] : []));
+  epocaAtual = lerEpocaGuardada();
   prepararMenu();
   criarJanela();
   criarBandeja();
   iniciarAtualizacao();
+  // Uma atualização acabou de recriar os atalhos com o ícone padrão? Põe o da
+  // época de volta. Com folga, para não pesar na abertura do computador.
+  setTimeout(() => trocarIconeDosAtalhos(epocaAtual), 15_000);
 });
+
+ipcMain.on('chat:epoca', (_e, epoca) => aplicarEpoca(String(epoca), 'pelo chat'));
