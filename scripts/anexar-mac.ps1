@@ -10,7 +10,8 @@
 # usa o `gh` que ja esta autenticado nesta maquina, que e a mesma credencial
 # que publica o instalador do Windows.
 #
-# Uso, depois do publicar.ps1:
+# O publicar.ps1 ja chama este script no fim: publicar o Windows e o Mac e um
+# comando so. Sozinho, serve para quando o Mac falhou naquela hora:
 #   .\scripts\anexar-mac.ps1
 $ErrorActionPreference = 'Stop'
 
@@ -27,43 +28,90 @@ if ($LASTEXITCODE -ne 0) {
   throw "A release $tag nao existe em $repoInstaladores. Rode o publicar.ps1 antes."
 }
 
-Write-Host "Procurando uma compilacao do Mac que ja tenha terminado bem..."
-$execucao = gh run list -R $repoCodigo --workflow instalador-mac.yml --status success --limit 1 --json databaseId,headSha,createdAt | ConvertFrom-Json
+# O git da linha de comando, ou o que vem com o GitHub Desktop: nesta maquina
+# so existe o segundo, e sem ele o script morria aqui.
+$git = (Get-Command git -ErrorAction SilentlyContinue).Source
+if (-not $git) {
+  $git = Get-ChildItem "$env:LOCALAPPDATA\GitHubDesktop\app-*\resources\app\git\cmd\git.exe" -ErrorAction SilentlyContinue |
+    Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+}
+if (-not $git) { throw 'Nao achei o git (nem o do GitHub Desktop).' }
+$shaDeAgora = (& $git -C $raiz rev-parse HEAD).Trim()
 
-$shaDeAgora = (git -C $raiz rev-parse HEAD).Trim()
-$precisaCompilar = $true
-if ($execucao -and $execucao.Count -gt 0) {
-  if ($execucao[0].headSha -eq $shaDeAgora) {
-    $precisaCompilar = $false
-    Write-Host "Achei a compilacao $($execucao[0].databaseId), do commit de agora."
+# O Mac compila o que esta no GitHub, nao o que esta nesta pasta. Commit que
+# nao subiu daria um Mac de outra versao -- a conferencia la embaixo pegaria,
+# mas so depois de 10 minutos de espera.
+$shaNoGitHub = (gh api "repos/$repoCodigo/commits/main" --jq '.sha').Trim()
+if ($shaNoGitHub -ne $shaDeAgora) {
+  throw "Esta pasta esta em $($shaDeAgora.Substring(0,7)) e o main do GitHub em $($shaNoGitHub.Substring(0,7)). Faca o push antes."
+}
+
+# A COMPILACAO DESTE COMMIT, SEJA QUAL FOR O ESTADO DELA.
+#
+# Subir a versao no package.json ja dispara o fluxo do Mac sozinho. Antes,
+# este script so olhava compilacoes que tinham dado certo e, nao achando,
+# pedia OUTRA -- duas compilacoes iguais disputando o mesmo Mac do GitHub.
+# Agora: terminou bem, usa; esta rodando, espera; falhou, pede de novo;
+# nao existe, pede uma.
+#
+# "Falhou" inclui o GitHub sem Mac livre: em 10/12/2026 a execucao ficou 15
+# minutos na fila e foi cancelada sem compilar nada ("not acquired by
+# Runner"). Pedir de novo resolveu. Ate tres tentativas, e entao desiste com
+# o endereco para olhar.
+$tentativas = 0
+$MAXIMO_DE_TENTATIVAS = 3
+$id = $null
+while (-not $id) {
+  # Em duas linhas de proposito: no PowerShell 5 o ConvertFrom-Json entrega a
+  # lista inteira como UM item, e @(...) em volta faria uma lista de uma lista.
+  $lidas = gh run list -R $repoCodigo --workflow instalador-mac.yml --commit $shaDeAgora --limit 10 --json databaseId,status,conclusion | ConvertFrom-Json
+  $execucoes = @($lidas | ForEach-Object { $_ })
+  $boa = $execucoes | Where-Object { $_.conclusion -eq 'success' } | Select-Object -First 1
+  $andando = $execucoes | Where-Object { $_.status -ne 'completed' } | Select-Object -First 1
+  $ruim = $execucoes | Where-Object { $_.status -eq 'completed' -and $_.conclusion -ne 'success' } | Select-Object -First 1
+
+  if ($boa) {
+    $id = $boa.databaseId
+    Write-Host "Compilacao do Mac pronta: execucao $id."
+    break
+  }
+
+  if ($andando) {
+    Write-Host "Esperando o Mac do GitHub compilar (de 8 a 25 minutos). Execucao $($andando.databaseId)."
+    # O watch escreve o andamento na saida de ERRO; com Stop isso abortaria o
+    # script com a compilacao indo bem. O resultado e relido na proxima volta.
+    $ErrorActionPreference = 'Continue'
+    gh run watch $andando.databaseId -R $repoCodigo --interval 30 | Out-Null
+    $ErrorActionPreference = 'Stop'
+    continue
+  }
+
+  if ($tentativas -ge $MAXIMO_DE_TENTATIVAS) {
+    $onde = if ($ruim) { "https://github.com/$repoCodigo/actions/runs/$($ruim.databaseId)" } else { "https://github.com/$repoCodigo/actions" }
+    throw "A compilacao do Mac nao deu certo em $MAXIMO_DE_TENTATIVAS tentativas. Veja em $onde"
+  }
+  $tentativas += 1
+
+  if ($ruim) {
+    Write-Host "A compilacao $($ruim.databaseId) terminou como '$($ruim.conclusion)'. Pedindo de novo ($tentativas de $MAXIMO_DE_TENTATIVAS)..."
+    gh run rerun $ruim.databaseId -R $repoCodigo
+    if ($LASTEXITCODE -ne 0) { throw 'Nao consegui pedir a compilacao do Mac de novo.' }
   } else {
-    Write-Host "A ultima compilacao e de outro commit. Vou pedir uma nova."
+    Write-Host "Nenhuma compilacao do Mac para este commit. Pedindo uma ($tentativas de $MAXIMO_DE_TENTATIVAS)..."
+    gh workflow run instalador-mac.yml -R $repoCodigo --ref main
+    if ($LASTEXITCODE -ne 0) { throw 'Nao consegui disparar a compilacao do Mac.' }
   }
+  # O GitHub leva alguns segundos para a execucao aparecer como andando.
+  Start-Sleep -Seconds 15
 }
 
-if ($precisaCompilar) {
-  gh workflow run instalador-mac.yml -R $repoCodigo --ref main
-  if ($LASTEXITCODE -ne 0) { throw 'Nao consegui disparar a compilacao do Mac.' }
-  # O GitHub leva alguns segundos para a execucao aparecer na lista.
-  Start-Sleep -Seconds 12
-  $execucao = gh run list -R $repoCodigo --workflow instalador-mac.yml --limit 1 --json databaseId | ConvertFrom-Json
-  $id = $execucao[0].databaseId
-  Write-Host "Compilando no Mac (leva uns 8 minutos). Execucao $id."
-  # O watch escreve o andamento na saida de ERRO; com Stop isso abortaria o
-  # script com a compilacao indo bem. Quem decide e o codigo de saida.
-  $ErrorActionPreference = 'Continue'
-  gh run watch $id -R $repoCodigo --exit-status --interval 30
-  $codigo = $LASTEXITCODE
-  $ErrorActionPreference = 'Stop'
-  if ($codigo -ne 0) {
-    throw "A compilacao do Mac falhou. Veja em https://github.com/$repoCodigo/actions/runs/$id"
-  }
-} else {
-  $id = $execucao[0].databaseId
-}
-
-$pasta = Join-Path $env:TEMP "rct-dmg-$versao"
-if (Test-Path $pasta) { Remove-Item $pasta -Recurse -Force }
+# Pelo caminho LONGO da pasta temporaria. O TEMP desta maquina e o curto
+# (C:\Users\USER2~1\...), e o Remove-Item do PowerShell 5 nao consegue apagar
+# por ele: "Nao existe um objeto no caminho especificado". O envio ja tinha
+# dado certo, mas o script terminava com erro.
+$temporaria = (Get-Item -LiteralPath $env:TEMP).FullName
+$pasta = Join-Path $temporaria "rct-dmg-$versao"
+if (Test-Path -LiteralPath $pasta) { Remove-Item -LiteralPath $pasta -Recurse -Force }
 New-Item -ItemType Directory $pasta | Out-Null
 
 Write-Host 'Baixando os arquivos do Mac...'
@@ -104,7 +152,7 @@ Write-Host "Anexando na release ${tag}: $($dmg.Name), $($zip.Name), latest-mac.y
 gh release upload $tag $dmg.FullName $zip.FullName $anuncio.FullName -R $repoInstaladores --clobber
 if ($LASTEXITCODE -ne 0) { throw 'O envio dos arquivos do Mac falhou.' }
 
-Remove-Item $pasta -Recurse -Force
+Remove-Item -LiteralPath $pasta -Recurse -Force
 
 $anexados = gh release view $tag -R $repoInstaladores --json assets --jq '.assets[].name'
 Write-Host ''

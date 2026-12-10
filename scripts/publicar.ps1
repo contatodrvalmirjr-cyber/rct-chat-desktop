@@ -3,6 +3,13 @@
 #
 # Cria a release ANTES do electron-builder: sem isso ele cria duas releases
 # com a mesma versão, e uma fica só com o .blockmap.
+#
+# Publica o Windows e, no fim, o Mac (anexar-mac.ps1): espera o Mac do GitHub
+# compilar e anexa na mesma release. Antes isso era um segundo comando que
+# alguém tinha de lembrar de rodar, e sem ele os Macs ficavam na versão velha.
+# Deixe o computador ligado até aparecer "Mac pronto" (de 8 a 25 minutos).
+#   -SemMac   publica só o Windows; o Mac fica para o anexar-mac.ps1 depois.
+param([switch]$SemMac)
 $ErrorActionPreference = 'Stop'
 $repo = 'contatodrvalmirjr-cyber/rct-chat-atualizacoes'
 $versao = (Get-Content (Join-Path $PSScriptRoot '..\package.json') -Raw | ConvertFrom-Json).version
@@ -53,4 +60,22 @@ if ($aindaRascunho -eq 'true') {
 }
 
 gh release view $tag -R $repo --json assets --jq '.assets[].name'
-Write-Host "Versao $versao publicada."
+Write-Host "Versao $versao publicada no Windows."
+
+if ($SemMac) {
+  Write-Host 'Mac pulado (-SemMac). Quando quiser: .\scripts\anexar-mac.ps1'
+  return
+}
+
+# O Windows já está no ar aqui. Uma falha do Mac não desfaz isso: só avisa
+# como terminar depois, em vez de deixar parecer que nada foi publicado.
+Write-Host ''
+Write-Host 'Agora o Mac...'
+try {
+  & (Join-Path $PSScriptRoot 'anexar-mac.ps1')
+} catch {
+  Write-Host ''
+  Write-Host "O WINDOWS FOI PUBLICADO, mas o Mac nao terminou: $($_.Exception.Message)"
+  Write-Host 'Para terminar o Mac depois: .\scripts\anexar-mac.ps1'
+  exit 1
+}
