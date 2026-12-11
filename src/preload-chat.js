@@ -89,6 +89,14 @@ contextBridge.exposeInMainWorld('rct', {
     return () => ipcRenderer.removeListener('chat:pedido-de-chamada', ouvir);
   },
 
+  /**
+   * O atalho "Suporte da TI": pede ajuda pelo Rctdesk instalado no PC.
+   * `para` é o id de uma pessoa da TI (só ela é avisada) ou nada (a TI
+   * toda). Devolve false se o Rctdesk não abriu.
+   */
+  pedirSuporte: (para) => ipcRenderer.invoke('chat:rctdesk', 'ajuda', para ? String(para) : null),
+  cancelarSuporte: () => ipcRenderer.invoke('chat:rctdesk', 'cancelar', null),
+
   /** As preferências do programa aparecem DENTRO do chat, não num menu à parte. */
   lerPreferencias: () => ipcRenderer.invoke('chat:ler-preferencias'),
   gravarPreferencias: (p) => ipcRenderer.invoke('chat:gravar-preferencias', p),

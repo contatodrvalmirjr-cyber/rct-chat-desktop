@@ -1686,6 +1686,27 @@ function receberLink(link) {
   if (vista && !vista.webContents.isDestroyed()) vista.webContents.send('chat:pedido-de-chamada');
 }
 
+/*
+ * O caminho de volta: o atalho "Suporte da TI" pede ajuda pelo Rctdesk
+ * (`rctdesk://ajuda`, `rctdesk://ajuda?para=<id>`, `rctdesk://cancelar`).
+ * A página não consegue abrir esse link sozinha — o `will-navigate` acima
+ * barra tudo que não é http/https/mailto/tel, de propósito —, então pede
+ * ao programa. Só estes três formatos passam.
+ */
+ipcMain.handle('chat:rctdesk', async (evento, acao, para) => {
+  if (!vista || evento.sender !== vista.webContents) return false;
+  if (!['ajuda', 'cancelar'].includes(acao)) return false;
+  const destino = acao === 'ajuda' && ID_DE_USUARIO.test(String(para || '')) ? `?para=${String(para).toLowerCase()}` : '';
+  try {
+    await shell.openExternal(`rctdesk://${acao}${destino}`);
+    registrar('rctdesk:', acao, destino ? '(para uma pessoa da TI)' : '');
+    return true;
+  } catch (erro) {
+    registrar('rctdesk: não abriu', (erro && erro.message) || String(erro));
+    return false;
+  }
+});
+
 ipcMain.handle('chat:pegar-chamada', (evento) => {
   if (!vista || evento.sender !== vista.webContents) return null;
   const pedido = chamadaPendente;
