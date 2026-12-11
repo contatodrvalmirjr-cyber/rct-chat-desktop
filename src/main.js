@@ -1651,7 +1651,61 @@ ipcMain.on('tela:tentar-de-novo', () => {
   carregarChat();
 });
 
-app.on('second-instance', trazer);
+/* -------------------------------------------------------------------------- */
+/*  Ligar pelo Rctdesk (link rctchat://)                                       */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * A TI, vendo a tela de alguém no Rctdesk, aperta "Ligar" ou "Vídeo". O
+ * Rctdesk abre `rctchat://ligar?usuario=<id>` (ou `rctchat://video?...`), e
+ * a chamada sai daqui, a mesma de sempre do chat, com a pessoa certa.
+ *
+ * O pedido fica guardado até o chat pegar: o programa pode estar fechado,
+ * abrindo, ou a pessoa ainda entrando na conta. Vale por dois minutos —
+ * passado isso, ligar do nada seria uma surpresa, não um pedido.
+ */
+const ID_DE_USUARIO = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALIDADE_DO_PEDIDO_MS = 2 * 60_000;
+let chamadaPendente = null;
+
+const linkDosArgumentos = (lista) => lista.find((a) => String(a).toLowerCase().startsWith('rctchat://'));
+
+function receberLink(link) {
+  let url;
+  try {
+    url = new URL(link);
+  } catch {
+    return;
+  }
+  const acao = (url.hostname || url.pathname.replace(/^\/+/, '')).replace(/\/+$/, '').toLowerCase();
+  const usuario = url.searchParams.get('usuario') || '';
+  if (!['ligar', 'video'].includes(acao) || !ID_DE_USUARIO.test(usuario)) return;
+  chamadaPendente = { usuario: usuario.toLowerCase(), video: acao === 'video', em: Date.now() };
+  registrar('link: pedido de chamada', acao);
+  trazer();
+  if (vista && !vista.webContents.isDestroyed()) vista.webContents.send('chat:pedido-de-chamada');
+}
+
+ipcMain.handle('chat:pegar-chamada', (evento) => {
+  if (!vista || evento.sender !== vista.webContents) return null;
+  const pedido = chamadaPendente;
+  chamadaPendente = null;
+  if (!pedido || Date.now() - pedido.em > VALIDADE_DO_PEDIDO_MS) return null;
+  return { usuario: pedido.usuario, video: pedido.video };
+});
+
+// No Mac o link não vem na linha de comando: vem por este evento.
+app.on('open-url', (evento, link) => {
+  evento.preventDefault();
+  if (app.isReady()) receberLink(link);
+  else app.whenReady().then(() => receberLink(link));
+});
+
+app.on('second-instance', (_e, argv) => {
+  const link = linkDosArgumentos(argv);
+  if (link) receberLink(link);
+  else trazer();
+});
 app.on('activate', trazer);
 // Com bandeja, fechar a última janela não encerra o programa.
 app.on('window-all-closed', () => {});
@@ -1664,6 +1718,9 @@ app.whenReady().then(() => {
   criarJanela();
   criarBandeja();
   iniciarAtualizacao();
+  if (app.isPackaged) app.setAsDefaultProtocolClient('rctchat');
+  const linkInicial = linkDosArgumentos(process.argv);
+  if (linkInicial) receberLink(linkInicial);
   // Uma atualização acabou de recriar os atalhos com o ícone padrão? Põe o da
   // época de volta. Com folga, para não pesar na abertura do computador.
   setTimeout(() => trocarIconeDosAtalhos(epocaAtual), 15_000);

@@ -104,6 +104,14 @@
         }
       ]
     },
-    "afterSign": "scripts/reassinar.js"
+    "afterSign": "scripts/reassinar.js",
+    "protocols": [
+      {
+        "name": "RCT Chat",
+        "schemes": [
+          "rctchat"
+        ]
+      }
+    ]
   }
 }

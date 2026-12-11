@@ -65,6 +65,30 @@ contextBridge.exposeInMainWorld('rct', {
     return () => ipcRenderer.removeListener('chat:acordou', ouvir);
   },
 
+  /**
+   * A TI pediu, pelo Rctdesk, uma chamada com alguém ("Ligar" ou "Vídeo").
+   *
+   * O callback recebe `{ usuario, video }` — o id da conta com quem ligar e
+   * se já abre com a câmera. O chat acha (ou cria) a conversa com a pessoa
+   * e inicia a chamada de sempre. Ao se inscrever, entrega na hora um pedido
+   * que tenha chegado antes de o chat estar pronto.
+   */
+  aoPedirChamada: (callback) => {
+    const entregar = async () => {
+      const pedido = await ipcRenderer.invoke('chat:pegar-chamada');
+      if (!pedido) return;
+      try {
+        callback(pedido);
+      } catch {
+        // idem
+      }
+    };
+    const ouvir = () => void entregar();
+    ipcRenderer.on('chat:pedido-de-chamada', ouvir);
+    void entregar();
+    return () => ipcRenderer.removeListener('chat:pedido-de-chamada', ouvir);
+  },
+
   /** As preferências do programa aparecem DENTRO do chat, não num menu à parte. */
   lerPreferencias: () => ipcRenderer.invoke('chat:ler-preferencias'),
   gravarPreferencias: (p) => ipcRenderer.invoke('chat:gravar-preferencias', p),
