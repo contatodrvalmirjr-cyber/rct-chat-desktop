@@ -1740,6 +1740,7 @@ app.whenReady().then(() => {
   criarBandeja();
   iniciarAtualizacao();
   if (app.isPackaged) app.setAsDefaultProtocolClient('rctchat');
+  ligarAbrirComOComputadorPorPadrao();
   const linkInicial = linkDosArgumentos(process.argv);
   if (linkInicial) receberLink(linkInicial);
   // Uma atualização acabou de recriar os atalhos com o ícone padrão? Põe o da
@@ -1747,4 +1748,28 @@ app.whenReady().then(() => {
   setTimeout(() => trocarIconeDosAtalhos(epocaAtual), 15_000);
 });
 
-ipcMain.on('chat:epoca', (_e, epoca) => aplicarEpoca(String(epoca), 'pelo chat'));
+/*
+ * "Abrir junto com o computador" vem ligado.
+ *
+ * Liga UMA vez só, na primeira abertura desta versão em diante (vale também
+ * para quem já tinha o programa). Uma marca na pasta de dados lembra que o
+ * padrão já foi aplicado: se a pessoa desligar depois, na bandeja ou nas
+ * preferências, a escolha dela fica valendo e não é religada.
+ *
+ * Só no Windows: lá o programa abre escondido, direto na bandeja.
+ */
+function ligarAbrirComOComputadorPorPadrao() {
+  if (!app.isPackaged || !EH_WINDOWS) return;
+  const marca = path.join(app.getPath('userData'), 'abrir-com-o-computador.json');
+  if (fs.existsSync(marca)) return;
+  try {
+    app.setLoginItemSettings({ openAtLogin: true, args: ['--escondido'] });
+    fs.writeFileSync(marca, JSON.stringify({ padraoLigadoEm: new Date().toISOString() }));
+    registrar('abrir junto com o computador: ligado por padrão');
+    montarBandeja();
+  } catch (erro) {
+    registrar('abrir junto com o computador: não deu para ligar', String(erro));
+  }
+}
+
+ipcMain.on('chat:epoca',(_e, epoca) => aplicarEpoca(String(epoca), 'pelo chat'));
